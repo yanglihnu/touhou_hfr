@@ -27,6 +27,7 @@ No game file is modified. You add four files to the game's folder and delete the
 | Touhou 13 — Ten Desires | v1.00c | `th13.exe`, `th13e.exe` | supported |
 | Touhou 14 — Double Dealing Character | v1.00b | `th14.exe` | supported — [notes](#touhou-14-and-15) |
 | Touhou 15 — Legacy of Lunatic Kingdom | v1.00b | `th15.exe` | supported, new — [notes](#touhou-14-and-15) |
+| Touhou 16 — Hidden Star in Four Seasons | v1.00a | `th16.exe` | supported, new — [notes](#touhou-16) |
 | Touhou 18 — Unconnected Marketeers | v1.00a | `th18.exe` | supported, new — [notes](#touhou-18) |
 | Touhou 20 — Fossilized Wonders | v1.00c (Steam) | `th20.exe` | supported, new — [notes](#touhou-20) |
 | Touhou Koumakyou: New Classic | release build and the Steam update of 2026-09-25 ([notes](docs/games/TH06NC_DEVNOTES.md#24-the-steam-update-of-2026-09-25)) | `th06nc.exe` | experimental — [notes](#new-classic) |
@@ -167,7 +168,7 @@ Edit `touhou_hfr.ini` beside the game and restart; every setting is commented in
 | `dim_background` | `0` | Fade the stage background towards black by this percentage |
 | `dim_items` | `0` | Fade the P and point pickups towards transparent |
 | `dim_effects` | `0` | Fade explosions, hit sparks, bullet cancels and particles |
-| `dim_special` | `0` | Fade the game's own extra class — TH13's divine spirits; nothing in TH10–TH12 or New Classic |
+| `dim_special` | `0` | Fade the game's own extra class — TH13's divine spirits, TH16's season items; nothing in TH10–TH12, TH14–15, TH18, TH20 or New Classic |
 | `dim_player_shots` | `0` | Fade your own shots and options |
 
 Dimming never touches enemies, bullets, lasers, the player or the interface.
@@ -230,7 +231,7 @@ only this patch installed. Details: [docs/OTHER_MODS.md](docs/OTHER_MODS.md).
   also start a frame early. Patterns may differ slightly from 60 Hz play.
 - Replay parity against the stock game has not been verified over full runs.
 - Internal resolution is complete on TH13 only; other games lack sprite-snapping support.
-- `dim_special` only affects TH13 (divine spirits).
+- `dim_special` only affects TH13 (divine spirits) and TH16 (season items).
 
 More on replays: [docs/REPLAYS.md](docs/REPLAYS.md).
 
@@ -243,6 +244,17 @@ TH15 has had less play time than the others.
 
 Not covered: the English and Steam executables (unverified), script-level dim rules, and
 internal-resolution sprite snapping.
+
+## Touhou 16
+
+TH15's engine, ported at the same level: display-rate movement for bullets, the player, her shots,
+items, season items and lasers; sub-tick input; interpolated enemies and all 12 main/sub-season
+options; replays that carry their recording rate and per-tick input; dimming (`dim_special` for
+season items) and the video path. Season releases, bombs, effects and the stage background still
+move in 60 Hz steps.
+
+Not covered: the English and Steam executables (unverified), script-level dim rules,
+internal-resolution sprite snapping, and live in-game verification.
 
 ## Touhou 18
 
