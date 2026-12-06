@@ -139,7 +139,7 @@ screen's save, and, for its sub-stepped projectiles ([TH08_DEVNOTES.md](games/TH
 | vpatch conflict sites (`*_conflicts.h`) | none | 5 | 4 | 4 | 4 | none | none | none | none | none |
 | English / Steam executables | no | yes | yes | yes | yes | unverified | unverified | unverified | unverified | Steam v1.00c only; the image is relocatable and the signatures are matched relocation-aware |
 | thprac, thcrap, THRotator | untested | yes | yes | yes | yes | untested | untested | untested | untested | untested |
-| Frozen signatures | 35 | 82 | 67 | 70 | 102 | 75 | 61 | 64 | 58 | 75 |
+| Frozen signatures | 35 | 82 | 67 | 70 | 102 | 75 | 67 | 64 | 58 | 75 |
 
 ## 8. Game-specific branches outside `src/games/`
 

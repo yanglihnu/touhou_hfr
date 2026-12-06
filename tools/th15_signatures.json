@@ -175,6 +175,36 @@
   "description": "the state 2 -> 1 promotion"
  },
  {
+  "address": "0x443240",
+  "bytes": "8b 83 c8 05 00 00 85 c0",
+  "description": "LaserLine: ex-wait [ebx+0x5c8]--"
+ },
+ {
+  "address": "0x44586f",
+  "bytes": "8b 83 c8 05 00 00 85 c0",
+  "description": "LaserBeam: ex-wait [ebx+0x5c8]--"
+ },
+ {
+  "address": "0x448375",
+  "bytes": "8b 86 c8 05 00 00 85 c0",
+  "description": "LaserCurve: ex-wait [esi+0x5c8]--"
+ },
+ {
+  "address": "0x4437a1",
+  "bytes": "8b 46 30 b9 03 00 00 00 99",
+  "description": "LaserLine::check_hit graze % 3"
+ },
+ {
+  "address": "0x445c3f",
+  "bytes": "8b 46 30 b9 03 00 00 00 99",
+  "description": "LaserBeam::check_hit graze % 3"
+ },
+ {
+  "address": "0x448852",
+  "bytes": "8b 46 30 b9 03 00 00 00 99",
+  "description": "LaserCurve::check_hit graze % 3"
+ },
+ {
   "address": "0x43f8a3",
   "bytes": "ff 8f 74 0c 00 00 0f 89 90 08 00 00",
   "description": "state 5 despawn countdown"

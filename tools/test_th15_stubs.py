@@ -73,25 +73,67 @@ print('PASS: TH15 graze slow-down recovers by its constant per frame, not per ti
 # 0x419d0f: the grazed bullet's tint and shake, behind a switch. On, the game's own block runs;
 # off, control reaches the end of the block with the bullet's colour mode untouched -- and the
 # random generator exactly where the block would have left it, because a boss's drawn position
-# follows that generator. Timer integer 10 is inside the 45-frame window.
+# follows that generator. Timer integer 10 is inside the 45-frame window; frame 45 itself runs
+# once when the cumulative timer (+0x1450/+0x1454) crosses into 0x2d, and skips on minor ticks.
 RNG = 0x4e9a40
 map_region(RNG, 16)
-def graze(on, t):
+def graze(on, t, prev=0):
     reset(); wi(meta['th15_graze_bullets'], on)
     b = u.reg_read(UC_X86_REG_EDI); map_region(b, 0x1500)
-    wi(b + 0x1454, t); wi(b + 0x40, 0x40000); u.mem_write(RNG, bytes([1, 2, 3, 4, 5, 6, 7, 8]))
+    wi(b + 0x1450, prev); wi(b + 0x1454, t); wi(b + 0x40, 0x40000); u.mem_write(RNG, bytes([1, 2, 3, 4, 5, 6, 7, 8]))
     pc = run(0x419d0f, 0x419d8e, 0x419d9b)
     return pc, ri(b + 0x40), bytes(u.mem_read(RNG, 8))
-pc_on, flags_on, rng_on = graze(1, 10)
-pc_off, flags_off, rng_off = graze(0, 10)
+pc_on, flags_on, rng_on = graze(1, 10, 9)
+pc_off, flags_off, rng_off = graze(0, 10, 9)
 assert pc_on == pc_off == 0x419d8e
 assert flags_on == 0x20000 and flags_off == 0x40000, (hex(flags_on), hex(flags_off))
 assert rng_on == rng_off != bytes([1, 2, 3, 4, 5, 6, 7, 8]), 'the switch must not move the random stream'
+init_rng = bytes([1, 2, 3, 4, 5, 6, 7, 8])
 for on in (0, 1):
-    assert graze(on, 0x2d)[0] == 0x419d9b, 'frame 45 is the game\'s own event and runs either way'
-    pc, flags, rng = graze(on, 0x2e)
-    assert pc == 0x419d8e and flags == 0x40000 and rng == bytes([1, 2, 3, 4, 5, 6, 7, 8])
-print('PASS: TH15 grazed-bullet tint and shake follow their switch; random stream and frame 45 unchanged')
+    assert graze(on, 0x2d, 0x2c)[0] == 0x419d9b, 'entering frame 45 runs the game\'s own event either way'
+    pc, flags, rng = graze(on, 0x2d, 0x2d)
+    assert pc == 0x419d8e and flags == 0x40000 and rng == init_rng, 'minor ticks on frame 45 must not drop extra items'
+    pc, flags, rng = graze(on, 0x2e, 0x2d)
+    assert pc == 0x419d8e and flags == 0x40000 and rng == init_rng
+print('PASS: TH15 grazed-bullet tint and shake follow their switch; random stream and single frame-45 event preserved')
+
+# Laser ex-wait [laser+0x5c8]-- (0x443240 LaserLine, 0x44586f LaserBeam, 0x448375 LaserCurve):
+# counts once per logical frame (g_is_major) and skips on minor sub-ticks.
+for addr, skip, reg in (
+    (0x443240, 0x443251, UC_X86_REG_EBX),
+    (0x44586f, 0x445880, UC_X86_REG_EBX),
+    (0x448375, 0x448386, UC_X86_REG_ESI),
+):
+    for major in (0, 1):
+        for init, want in ((5, 4 if major else 5), (0, 0)):
+            reset(major)
+            obj = u.reg_read(reg); map_region(obj, 0x1000)
+            wi(obj + 0x5c8, init)
+            assert run(addr, skip) == skip, (hex(addr), major, init)
+            assert ri(obj + 0x5c8) == want, (hex(addr), major, init, ri(obj + 0x5c8))
+print('PASS: TH15 laser ex-wait countdowns step on major ticks only')
+
+# Laser graze % 3 checks (0x4437a1 LaserLine, 0x445c3f LaserBeam, 0x448852 LaserCurve):
+# award graze on int % 3 == 0 only when graze_timer (+0x2c/+0x30) changed since the last tick.
+for addr, graze_enter, skip in (
+    (0x4437a1, 0x4437b0, 0x443826),
+    (0x445c3f, 0x445c4e, 0x445cc4),
+    (0x448852, 0x448861, 0x44887b),
+):
+    for major in (0, 1):
+        for prev, cur, want in (
+            (0xffffffff, 0, graze_enter),
+            (0, 0, skip),
+            (0, 1, skip),
+            (1, 2, skip),
+            (2, 3, graze_enter),
+            (3, 3, skip),
+        ):
+            reset(major)
+            obj = u.reg_read(UC_X86_REG_ESI); map_region(obj, 0x1000)
+            wi(obj + 0x2c, prev); wi(obj + 0x30, cur)
+            assert run(addr, graze_enter, skip) == want, (hex(addr), major, prev, cur)
+print('PASS: TH15 laser graze % 3 checks require a timer integer advance')
 
 # 0x45484f: the player's graze glow. Off with no sprite alive: the timer is disarmed and the
 # block skipped. Off with one alive: the timer is set to its last tick so that the game's own

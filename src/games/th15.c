@@ -89,8 +89,27 @@ static void th15_install_sites(void) {
            0x416877; see TH14_DEVNOTES 13 for what this does and does not settle). --- */
     gate_block(0x419528, 12, 0x4198cd, 0, -1);
 
-    /* Lasers need nothing: TH14's one laser hook gave a rate to a base timer whose rate pointer
-       was null, and TH15's timers have no rate pointer to be null. */
+    /* --- Lasers (0x441920, MODE_SUB). Each active laser kind counts [laser+0x5c8] down once a
+           call, and checks graze_timer.int % 3 == 0 (0x4437a1 / 0x445c3f / 0x448852) without
+           prev != int, multiplying laser graze by the sub-step factor. Gate [laser+0x5c8]-- on
+           major ticks and require prev != int before grazing. --- */
+    gate_block(0x443240, 8, 0x443251, 0, -1);   /* LaserLine: [ebx+0x5c8]-- */
+    gate_block(0x44586f, 8, 0x445880, 0, -1);   /* LaserBeam: [ebx+0x5c8]-- */
+    gate_block(0x448375, 8, 0x448386, 0, -1);   /* LaserCurve: [esi+0x5c8]-- */
+    { static const struct { uintptr_t addr, skip; } G[] = {
+          { 0x4437a1, 0x443826 },               /* LaserLine::check_hit */
+          { 0x445c3f, 0x445cc4 },               /* LaserBeam::check_hit */
+          { 0x448852, 0x44887b },               /* LaserCurve::check_hit */
+      };
+      for (size_t i = 0; i < sizeof G / sizeof *G; ++i) {
+          STUB_BEGIN();
+          ECOPY(G[i].addr, 3);                  /* mov eax,[esi+0x30] */
+          E(0x3b, 0x46, 0x2c);                  /* cmp eax,[esi+0x2c] */
+          EJCC(0x84, G[i].skip);                /* same frame as previous sub-tick: skip graze */
+          ECOPY(G[i].addr + 3, 6);              /* mov ecx,3; cdq */
+          EJMP(G[i].addr + 9);                  /* -> idiv ecx */
+          site_hook(G[i].addr, 9);
+      } }
 
     /* --- Items (0x43f830, EDI = item, stride 0xc88; timer prev +0xc3c, integer +0xc40): the
            state-5 despawn countdown and the state-1 "wait, then fall" countdown. --- */
@@ -218,9 +237,17 @@ static void th15_install_sites(void) {
     site_call(0x45bb46, th15_replay_load_entry);
 
     /* --- Graze feedback switches (see th15_toggles). --- */
+    /* < 45 runs the th15_graze_bullets tint/shake switch; >= 45 exits unless == 45 AND the
+       cumulative graze timer ([edi+0x1450/+0x1454]) crossed into frame 45 on this tick (without
+       prev != int, sub-ticks repeat 0x419d9b..0x419deb and spawn k +5 graze items per bullet). */
     STUB_BEGIN();
     ECOPY(0x419d0f, 9);                             /* mov eax,[edi+0x1454]; cmp eax,0x2d */
-    EJCC(0x8d, 0x419d99);                           /* the game's own jge: frame 45 is gameplay, and stays */
+    { uint8_t* jl = g_p; E(0x7c, 0x00);             /* < 0x2d: tint/shake toggle */
+      EJCC(0x8f, 0x419d8e);                         /* > 0x2d: exit */
+      E_timer_unchanged(R_EDI, 0x1450, 0x1454);     /* == 0x2d: gate on frame transition */
+      EJCC(0x84, 0x419d8e);
+      EJMP(0x419d9b);
+      jl[1] = (uint8_t)(g_p - (jl + 2)); }
     E(0x83, 0x3d); E32((uint32_t)(uintptr_t)&th15_graze_bullets); E(0x00);   /* cmp dword [switch],0 */
     EJCC(0x85, 0x419d1a);                           /* on: the game's block */
     /* Off: draw the two random numbers the block would have. 0x4e9a40 is the generator replays
