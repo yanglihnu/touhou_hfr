@@ -19,7 +19,7 @@ Reference for the TH15 profile in the shared x86 runtime, written as a delta aga
 | replay directory | `%APPDATA%\ShanghaiAlice\th15\` (`addr.data_dir = 0x519bdd`) |
 | conflict sites | none recorded (no `vpatch_th15.dll` has been read) |
 
-61 frozen signatures, in TH14's three groups.
+67 frozen signatures, in TH14's three groups.
 
 ## 2. State
 
@@ -47,7 +47,7 @@ sets it and runs the list once more so that each node's clean-up is called, not 
 Without it the input update ran after DirectInput was released (`th15.exe+0x2145`,
 `th14.exe+0x1ebe`).
 
-Every TH14 site has a TH15 counterpart except the laser manager's null-rate hook (§4).
+Every TH14 site has a TH15 counterpart except the laser manager's null-rate hook (§4); TH15 additionally hooks laser `[+0x5c8]--` ex-wait counters, laser graze `% 3`, and the bullet frame-45 graze event (§4).
 
 ## 4. What differs
 
@@ -57,7 +57,7 @@ A timer is `{prev, int, float, rate_index}`. The index selects an entry of the p
 at `0x4ca620`; entry 0 is `&speed` (`0x4e73e8`). Every tick clamps an index of 1 or more back
 to 0, so in practice every timer runs at the game speed.
 
-- No timer can have a null rate, so TH14's laser-manager hook has no counterpart.
+- No timer can have a null rate, so TH14's laser-manager hook has no counterpart. However, `LaserLine`, `LaserBeam`, and `LaserCurve` still count `[laser+0x5c8]` down once per call and award laser graze whenever `graze_timer.int % 3 == 0` without checking `prev != int`; both are gated in §6.
 - There is no pointer to swap around `timer_rewind` (`0x44b870`). The function has two callers,
   both in the shot-cycle driver (`0x458e58` rewinds by 14, `0x458e95` by 119), so the table
   lookup inside it (`0x44b88f`) is replaced by `mov edx, &g_logical`.
@@ -81,10 +81,18 @@ manager is sub-stepped, so the stub adds `constant × g_factor`.
   for the bullet's first 45 frames in range: VM colour mode on (`[+0x40] |= 0x20000`), colour
   `[+0x564..0x567]` with an intensity of `min(240, (104 − t) × 2)`, and two random numbers
   from `0x4e9a40` into the VM's offset `[+0x60]`, `[+0x64]` — the shake. Frame 45 exactly
-  (`0x419d9b`) is gameplay (sound, a spawn from the replay RNG) and is never skipped. Off, the
-  stub still draws the two random numbers: replays do not restore `0x4e9a40`, but a boss's
-  drawn position follows it, and without them the demo's enemy fingerprint moved for 430
-  frames (bullets and player never did).
+  (`0x419d9b`) is gameplay (SFX `0x4c`, graze interval halved to `0x1e`, replay RNG `0x4e9a48`,
+  and `+5` graze item `0xd`) and is gated on `[edi+0x1450] != [edi+0x1454]` (`prev != int`) so
+  it runs once on the sub-tick crossing into frame 45 instead of repeating on every minor tick of
+  frame 45. Off, the stub still draws the two random numbers: replays do not restore `0x4e9a40`,
+  but a boss's drawn position follows it, and without them the demo's enemy fingerprint moved for
+  430 frames (bullets and player never did).
+- **Lasers.** `LaserLine` (`0x4437a1`), `LaserBeam` (`0x445c3f`), and `LaserCurve` (`0x448852`)
+  check `graze_timer.int % 3 == 0` (`[esi+0x30]`) without checking `[esi+0x2c]` (`prev != int`),
+  multiplying laser graze by the sub-step factor; all three are gated to skip grazing when
+  `prev == int` (still arming glow via `0x4581d0`, item slow-down, and ticking `graze_timer`).
+  Their per-call `[laser+0x5c8]--` ex-wait countdowns (`0x443240`, `0x44586f`, `0x448375`) are
+  gated on `g_is_major`.
 - **Glow.** `0x4581d0` arms a ten-frame timer at `player+0x1622c`; while it runs,
   `0x45484f..0x454a62` keeps `effect.anm` script 27 alive at the player (layer 14, additive,
   scale 4.3, alpha 96), handle at `+0x16228`. Off: with no VM the timer is disarmed and the
@@ -146,6 +154,9 @@ Everything else is `MODE_FRAME`; the named ones are in `th15_classes`.
 | `0x419528` | 12 | bullet state promotion, gated to the frame (`gate_block`) |
 | `0x43f8a3`, `0x43f8ca` | 12, 25 | item countdowns; EDI = item, timer `+0xc3c`/`+0xc40`, counter `+0xc74` |
 | `0x44017b` | 16 | graze slow-down recovery × `g_factor` |
+| `0x443240`, `0x44586f`, `0x448375` | 8, 8, 8 | `LaserLine`, `LaserBeam`, `LaserCurve` ex-wait `[laser+0x5c8]--` (`g_is_major`) |
+| `0x4437a1`, `0x445c3f`, `0x448852` | 9, 9, 9 | `LaserLine`, `LaserBeam`, `LaserCurve` graze `% 3` (`prev != int` on `[esi+0x2c]`) |
+| `0x419d0f` | 11 | bullet graze tint toggle (`< 45`) and single-tick frame-45 event (`prev != int`) |
 | `0x454a96` | 7 | player state dispatch (jump table `0x455950`) |
 | `0x45455b`, `0x454563` | — | `movement_cvttss`, y then x |
 | `0x454fc8` | 14 | blink guard |
