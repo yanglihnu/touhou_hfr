@@ -302,32 +302,18 @@ static uint32_t __cdecl __attribute__((force_align_arg_pointer)) dim_vm_exit(voi
     if (g_vm_depth == 0 && g_batch_class != DIM_NONE) { g_dim_flush(); g_frame_flushes++; g_batch_class = DIM_NONE; }
     return caller;
 }
-/* Called by the wrap before every draw callback. At the first callback of the world, blend the
-   black quad over what has been drawn: at that point the background is complete and the world
-   has not started, whether the game draws both into the back buffer or, as TH11 on do, renders
-   the stage offscreen and composites it (even several times, with TH13's trance effect) --
-   dimming the source dims every use of it. */
-static void __cdecl __attribute__((force_align_arg_pointer)) dim_at_callback(void) {
-    if (g_dim_trace_frames > 0 && cfg.debug && g_draw_node)
-        LOG("draw      callback prio %d fn %08x", g_draw_prio, (unsigned)*(const uint32_t*)((const uint8_t*)g_draw_node + 8));
-    dim_census_callback_end();
-    g_cb_prio = g_draw_prio; g_cb_draws_at_entry = g_frame_draws; g_cb_vms_at_entry = g_frame_vms;
-    g_batch_class = g_draw_prio >= 0 ? dim_classify(NULL, -1, -1) : DIM_NONE;   /* the batch was just flushed */
-    if (cfg.dim[DIM_BACKGROUND] <= 0 || !g_dim_available || g_dim_frame_done || !g_dev) return;
-    if (g_draw_prio < g_game->draw.world_prio || !dim_in_game()) return;
-    IDirect3DDevice9* dev = g_dev;
-    g_dim_frame_done = 1;
-    /* Over the current viewport: the whole target when the game has not restricted it (the
-       offscreen stage of TH11 on), the playfield when it has (TH10 draws straight into the back
-       buffer, with the interface painted around it afterwards). */
-    D3DVIEWPORT9 vp; if (FAILED(dev->lpVtbl->GetViewport(dev, &vp))) return;
+static int g_iscale_active; /* defined in backends/d3d9.c; tentative declaration for dim_background_rect */
+/* Reset the per-frame background-dim one-shot guard so a split-screen game (TH09) can dim
+   each playfield viewport in turn during the same draw pass. */
+static void dim_reset_frame_done(void) { g_dim_frame_done = 0; }
+static void dim_draw_quad(IDirect3DDevice9* dev, float x0, float y0, float x1, float y1, const D3DVIEWPORT9* vp_override) {
     int pct = cfg.dim[DIM_BACKGROUND] > 100 ? 100 : cfg.dim[DIM_BACKGROUND];
     DWORD colour = (DWORD)(pct * 255 / 100) << 24;
-    float x0 = (float)vp.X - 0.5f, y0 = (float)vp.Y - 0.5f, x1 = (float)(vp.X + vp.Width) - 0.5f, y1 = (float)(vp.Y + vp.Height) - 0.5f;
     struct { float x, y, z, rhw; DWORD c; } v[4] = {
         { x0, y0, 0.0f, 1.0f, colour }, { x1, y0, 0.0f, 1.0f, colour }, { x0, y1, 0.0f, 1.0f, colour }, { x1, y1, 0.0f, 1.0f, colour } };
     g_dim_drawing = 1;
     if (g_dim_state) g_dim_state->lpVtbl->Capture(g_dim_state);
+    if (vp_override) dev->lpVtbl->SetViewport(dev, vp_override);
     dev->lpVtbl->SetVertexShader(dev, NULL); dev->lpVtbl->SetPixelShader(dev, NULL);
     dev->lpVtbl->SetTexture(dev, 0, NULL);
     dev->lpVtbl->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
@@ -354,6 +340,37 @@ static void __cdecl __attribute__((force_align_arg_pointer)) dim_at_callback(voi
     dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, v, sizeof v[0]);
     if (g_dim_state) g_dim_state->lpVtbl->Apply(g_dim_state);
     g_dim_drawing = 0;
+}
+/* Dim an explicit native-coordinate rectangle (e.g. each split-screen playfield in TH09 when
+   both backgrounds are drawn before returning to the chain walker). */
+static void dim_background_rect(int x, int y, int w, int h) {
+    if (cfg.dim[DIM_BACKGROUND] <= 0 || !g_dim_available || !g_dev || w <= 0 || h <= 0) return;
+    int s = (g_iscale_active && g_iscale > 1) ? g_iscale : 1;
+    D3DVIEWPORT9 vp = { (DWORD)(x * s), (DWORD)(y * s), (DWORD)(w * s), (DWORD)(h * s), 0.0f, 1.0f };
+    dim_draw_quad(g_dev, (float)vp.X - 0.5f, (float)vp.Y - 0.5f,
+                  (float)(vp.X + vp.Width) - 0.5f, (float)(vp.Y + vp.Height) - 0.5f, &vp);
+}
+/* Called by the wrap before every draw callback. At the first callback of the world, blend the
+   black quad over what has been drawn: at that point the background is complete and the world
+   has not started, whether the game draws both into the back buffer or, as TH11 on do, renders
+   the stage offscreen and composites it (even several times, with TH13's trance effect) --
+   dimming the source dims every use of it. */
+static void __cdecl __attribute__((force_align_arg_pointer)) dim_at_callback(void) {
+    if (g_dim_trace_frames > 0 && cfg.debug && g_draw_node)
+        LOG("draw      callback prio %d fn %08x", g_draw_prio, (unsigned)*(const uint32_t*)((const uint8_t*)g_draw_node + 8));
+    dim_census_callback_end();
+    g_cb_prio = g_draw_prio; g_cb_draws_at_entry = g_frame_draws; g_cb_vms_at_entry = g_frame_vms;
+    g_batch_class = g_draw_prio >= 0 ? dim_classify(NULL, -1, -1) : DIM_NONE;   /* the batch was just flushed */
+    if (cfg.dim[DIM_BACKGROUND] <= 0 || !g_dim_available || g_dim_frame_done || !g_dev) return;
+    if (g_draw_prio < g_game->draw.world_prio || !dim_in_game()) return;
+    IDirect3DDevice9* dev = g_dev;
+    g_dim_frame_done = 1;
+    /* Over the current viewport: the whole target when the game has not restricted it (the
+       offscreen stage of TH11 on), the playfield when it has (TH10 draws straight into the back
+       buffer, with the interface painted around it afterwards). */
+    D3DVIEWPORT9 vp; if (FAILED(dev->lpVtbl->GetViewport(dev, &vp))) return;
+    dim_draw_quad(dev, (float)vp.X - 0.5f, (float)vp.Y - 0.5f,
+                  (float)(vp.X + vp.Width) - 0.5f, (float)(vp.Y + vp.Height) - 0.5f, NULL);
 }
 /* Scale the vertex colours of an item draw in place (the copy the caller made). `additive` when the
    destination blend is ONE, where alpha alone would change nothing. */

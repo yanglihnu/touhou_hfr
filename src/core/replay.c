@@ -131,6 +131,31 @@ static uint8_t* replay_build_extension(uint32_t* out_size) {
     }
     *out_size=used;return out;
 }
+static int replay_sidecar_path(char* out, size_t n, const char* path) {
+    if (!path || !*path) return 0;
+    size_t len = strlen(path);
+    if (len + 5 > n) { LOG("Replay sidecar path is too long"); return 0; }
+    memcpy(out, path, len); memcpy(out + len, ".hfr", 5);
+    return 1;
+}
+/* Sidecar replay extension (<path>.hfr) for early engines whose native .rpy format has no
+   USER chunk block and checksums the entire file length (TH06 T6RP, TH07 T7RP). Writes the
+   exact same USER chunk stream as replay_append_chunk_path without modifying the .rpy file. */
+static void replay_write_sidecar_path(const char* path, const char* name) {
+    char sidecar[MAX_PATH];
+    if (!replay_sidecar_path(sidecar, sizeof sidecar, path)) return;
+    uint32_t size = 0; uint8_t* extension = replay_build_extension(&size);
+    if (!extension) { LOG("Cannot build replay metadata/input: recording too large or out of memory"); return; }
+    HANDLE h = CreateFileA(sidecar, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        int ok = WriteFile(h, extension, size, &written, NULL) && written == size;
+        CloseHandle(h);
+        if (ok) LOG("Replay sidecar written: %s.hfr, rate %d, simulation %u, %u bytes", name ? name : path, g_logic_rate, HFR_SIMULATION_REVISION, size);
+        else { DeleteFileA(sidecar); LOG("Replay sidecar write failed; partial sidecar removed"); }
+    } else LOG("Cannot create replay sidecar: %s", sidecar);
+    free(extension);
+}
 static void replay_append_chunk_path(const char* path, const char* name) {
     uint32_t size=0;uint8_t* extension=replay_build_extension(&size);
     if(!extension){LOG("Cannot build replay metadata/input: recording too large or out of memory");return;}
@@ -188,6 +213,26 @@ static void replay_parse_input_chunk(const uint8_t* p, uint32_t size) {
         off+=2*np;
     }
 }
+static int replay_parse_user_chunks(const uint8_t* d, DWORD start, DWORD sz) {
+    int rate = 0;
+    for (DWORD i = start; i + 16 <= sz; i++) {
+        if (memcmp(d + i, "USER", 4) != 0) continue;
+        uint32_t csize; memcpy(&csize, d + i + 4, 4);
+        if (csize < 12 || csize > sz - i) continue;
+        if (d[i + 8] == HFR_CHUNK_TYPE) {
+            char t[64]; size_t len=csize-12; if(len>=sizeof t)len=sizeof t-1;
+            memcpy(t,d+i+12,len);t[len]=0; const char* k = strstr(t, "rate=");
+            if (k) rate = atoi(k + 5);
+            if (strstr(t, "speed=changed")) LOG("replay note: recorded with the game speed changed in some stage (practice); it plays back the same");
+        } else if(d[i+8]==HFR_META_CHUNK_TYPE) {
+            g_replay_metadata=replay_parse_metadata(d+i,csize);
+        } else if (d[i + 8] == HFR_INPUT_CHUNK_TYPE) {
+            replay_parse_input_chunk(d + i, csize);
+        }
+        i += csize - 1;
+    }
+    return rate;
+}
 static int replay_read_chunk_path(const char* path) {
     g_replay_metadata=0;
     for (int s = 0; s < HFR_STAGES; s++) g_play[s].n = 0;
@@ -200,27 +245,32 @@ static int replay_read_chunk_path(const char* path) {
             d[sz] = 0;
             DWORD start = sz;
             if (sz >= 0x24 && memcmp(d, g_game->identity->replay_magic, 4) == 0) { uint32_t uo; memcpy(&uo, d + 0xc, 4); if (uo >= 0x24 && uo < sz) start = uo; }   /* header +0xc: user data offset */
-            for (DWORD i = start; i + 16 <= sz; i++) {
-                if (memcmp(d + i, "USER", 4) != 0) continue;
-                uint32_t csize; memcpy(&csize, d + i + 4, 4);
-                if (csize < 12 || csize > sz - i) continue;
-                if (d[i + 8] == HFR_CHUNK_TYPE) {
-                    char t[64]; size_t len=csize-12; if(len>=sizeof t)len=sizeof t-1;
-                    memcpy(t,d+i+12,len);t[len]=0; const char* k = strstr(t, "rate=");
-                    if (k) rate = atoi(k + 5);
-                    if (strstr(t, "speed=changed")) LOG("replay note: recorded with the game speed changed in some stage (practice); it plays back the same");
-                } else if(d[i+8]==HFR_META_CHUNK_TYPE) {
-                    g_replay_metadata=replay_parse_metadata(d+i,csize);
-                } else if (d[i + 8] == HFR_INPUT_CHUNK_TYPE) {
-                    replay_parse_input_chunk(d + i, csize);
-                }
-                i += csize - 1;
-            }
+            rate = replay_parse_user_chunks(d, start, sz);
         }
         free(d);
     }
     CloseHandle(h);
     if(g_replay_metadata==1)rate=g_replay_settings.rate;
+    return rate >= 60 && rate <= 1000 ? rate : 0;
+}
+static int replay_read_sidecar_path(const char* path) {
+    g_replay_metadata = 0;
+    for (int s = 0; s < HFR_STAGES; s++) g_play[s].n = 0;
+    char sidecar[MAX_PATH];
+    if (!replay_sidecar_path(sidecar, sizeof sidecar, path)) return 0;
+    HANDLE h = CreateFileA(sidecar, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD sz = GetFileSize(h, NULL); int rate = 0;
+    if (sz > 0 && sz < 64 * 1024 * 1024) {
+        uint8_t* d = (uint8_t*)malloc(sz + 1); DWORD rd = 0;
+        if (d && ReadFile(h, d, sz, &rd, NULL) && rd == sz) {
+            d[sz] = 0;
+            rate = replay_parse_user_chunks(d, 0, sz);
+        }
+        free(d);
+    }
+    CloseHandle(h);
+    if (g_replay_metadata == 1) rate = g_replay_settings.rate;
     return rate >= 60 && rate <= 1000 ? rate : 0;
 }
 static int replay_read_chunk(const char* name) {
@@ -239,6 +289,8 @@ static void replay_loaded_rate(const char* filename, int rate);
 static void replay_loaded(const char* filename) { replay_loaded_rate(filename, replay_read_chunk(filename)); }
 /* The same for a game that hands over the file's own path (TH08: relative to the game's). */
 static void replay_loaded_path(const char* path) { replay_loaded_rate(path, replay_read_chunk_path(path)); }
+/* Sidecar counterpart for games without native USER replay chunks (TH06, TH07). */
+static void replay_loaded_sidecar_path(const char* path) { replay_loaded_rate(path, replay_read_sidecar_path(path)); }
 static void replay_loaded_rate(const char* filename, int rate) {
     g_replay_rate = rate;
     LOG("replay %s loaded for playback: recorded rate %d", filename, g_replay_rate);

@@ -35,6 +35,16 @@ static void test_replay_roundtrip(void) {
     replay_append_chunk("hfr_synthetic.rpy");
     assert(replay_read_chunk("hfr_synthetic.rpy")==144 && g_replay_metadata==1);
     for(int s=0;s<8;++s)assert(g_play[s].n==1031 && !memcmp(g_rec[s].d,g_play[s].d,1031));
+    /* Exercise sidecar (.rpy.hfr) round-trip without modifying the native replay file. */
+    char sidecar[MAX_PATH];assert(replay_sidecar_path(sidecar,sizeof sidecar,path));
+    DeleteFileA(sidecar);
+    assert(replay_read_sidecar_path(path)==0 && g_replay_metadata==0);
+    replay_write_sidecar_path(path,"hfr_synthetic.rpy");
+    assert(replay_read_sidecar_path(path)==144 && g_replay_metadata==1);
+    for(int s=0;s<8;++s)assert(g_play[s].n==1031 && !memcmp(g_rec[s].d,g_play[s].d,1031));
+    DeleteFileA(sidecar);
+    /* Exercise dual-viewport dim frame-done reset helper. */
+    g_dim_frame_done=1;dim_reset_frame_done();assert(g_dim_frame_done==0);
     cfg.substep=0;cfg.subtick_input=0;g_sub_enabled[0]=0;
     struct ReplaySettings before=current_settings();
     g_replay_rate=144;g_replay_playing=0;REPLAY_MODE(manager)=1;
