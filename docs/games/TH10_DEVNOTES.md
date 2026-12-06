@@ -94,10 +94,14 @@ the ECL site, which leaves the new speed on the x87 stack.
 | `0x423563` | 5 | `SPEED_PAUSE_RESTORE` |
 | `0x411c3d` | 6 | `SPEED_ECL` (the ECL instruction that sets the game speed), `pop_float = 1` |
 
-`install_speed_sites` (`src/core/install.c`) builds one trampoline per `(op, pop_float)` pair:
-`fstp [shadow]` when a float is pending, then `pushf; pusha; call op; popa; popf; ret`. Each
-site is patched with a call of the site's own length. The stubs this emitter produces for
-TH11/TH12 were byte-compared against the earlier fixed-length emitter's and are identical.
+`install_speed_sites` (`src/core/install.c`) builds one trampoline per `(op, src)` pair:
+`fstp [shadow]` or `movss [shadow], xmmN` when a value is live, then
+`pushfd; pushad; sub esp, 0x80; <save xmm0..7>; call op; <restore xmm0..7>; add esp, 0x80; popad; popfd; ret`.
+Keeping `sub`/`add esp, 0x80` inside `pushfd`/`popfd` is required in TH10 because `ZF` from
+`cmp [0x491fc4], edi` at `0x4178ab` (`GameManager::on_registration`, which skips resetting
+lives, power, and score across stage transitions when `[0x491fc4] == 0`) and from
+`cmp eax, 0xa` at `0x417ca0` (`GameManager::dtor`) stays live across the patched `SPEED_ONE_PERM`
+stores at `0x4178b1` and `0x417ca9`. Each site is patched with a call of the site's own length.
 
 ## 4. Node classification
 

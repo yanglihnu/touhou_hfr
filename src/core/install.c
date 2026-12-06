@@ -131,13 +131,16 @@ static void install_speed_sites(void) {
                 unsigned n = s->src - SPEED_SRC_XMM0;
                 E(0xf3,0x0f,0x11,(uint8_t)(0x05 | (n << 3))); E32((uint32_t)(uintptr_t)&g_fpu_tmp);
             }
+            /* Save EFLAGS/GPRs before touching ESP so patched sites can rely on incoming flags. */
+            E(0x9c,0x60);                                        /* pushfd; pushad */
             E(0x81,0xec,0x80,0x00,0x00,0x00);                    /* sub esp,0x80 */
             for (unsigned n = 0; n < 8; ++n)                     /* movups [esp+n*16],xmmN */
                 E(0x0f,0x11,(uint8_t)(0x44 | (n << 3)),0x24,(uint8_t)(n * 16));
-            E(0x9c,0x60); ECALL((uintptr_t)ops[s->op]); E(0x61,0x9d);
+            ECALL((uintptr_t)ops[s->op]);
             for (unsigned n = 0; n < 8; ++n)                     /* movups xmmN,[esp+n*16] */
                 E(0x0f,0x10,(uint8_t)(0x44 | (n << 3)),0x24,(uint8_t)(n * 16));
             E(0x81,0xc4,0x80,0x00,0x00,0x00);                    /* add esp,0x80 */
+            E(0x61,0x9d);                                        /* popad; popfd */
             E(0xc3);
         }
         patch_call_n(s->addr,*stub,s->size,site_expected(s->addr,s->size));

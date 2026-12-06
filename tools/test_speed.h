@@ -14,6 +14,8 @@
 float g_test_xmm_in[8][4] __attribute__((aligned(16),used));
 float g_test_xmm_out[8][4] __attribute__((aligned(16),used));
 uint32_t g_test_gpr_out[3] __attribute__((used));
+uint32_t g_test_flags_in __attribute__((used));
+uint32_t g_test_flags_out __attribute__((used));
 void (*g_test_speed_site)(void) __attribute__((used));
 __asm__(
     ".intel_syntax noprefix\n"
@@ -24,7 +26,11 @@ __asm__(
     "  movaps xmm4,[_g_test_xmm_in+0x40]\n  movaps xmm5,[_g_test_xmm_in+0x50]\n"
     "  movaps xmm6,[_g_test_xmm_in+0x60]\n  movaps xmm7,[_g_test_xmm_in+0x70]\n"
     "  mov ebx,0x11111111\n  mov esi,0x22222222\n  mov edi,0x33333333\n"
+    "  pushfd\n  pop eax\n  and eax,0xfffff72a\n"
+    "  mov ecx,[_g_test_flags_in]\n  and ecx,0x8d5\n  or eax,ecx\n"
+    "  push eax\n  popfd\n"
     "  call dword ptr [_g_test_speed_site]\n"
+    "  pushfd\n  pop dword ptr [_g_test_flags_out]\n"
     "  mov [_g_test_gpr_out+0],ebx\n  mov [_g_test_gpr_out+4],esi\n  mov [_g_test_gpr_out+8],edi\n"
     "  movaps [_g_test_xmm_out+0x00],xmm0\n  movaps [_g_test_xmm_out+0x10],xmm1\n"
     "  movaps [_g_test_xmm_out+0x20],xmm2\n  movaps [_g_test_xmm_out+0x30],xmm3\n"
@@ -45,6 +51,25 @@ static void test_speed_registers_intact(const char* what) {
             }
     assert(g_test_gpr_out[0] == 0x11111111 && g_test_gpr_out[1] == 0x22222222 &&
            g_test_gpr_out[2] == 0x33333333);
+    if ((g_test_flags_out & 0x8d5u) != (g_test_flags_in & 0x8d5u)) {
+        printf("FAIL: %s clobbered EFLAGS (0x%03x -> 0x%03x)\n",
+               what, g_test_flags_in & 0x8d5u, g_test_flags_out & 0x8d5u);
+        abort();
+    }
+}
+
+static void test_speed_site_with_flags(void (*fn)(void), float set_logical,
+                                       float exp_logical, float exp_global,
+                                       const float* speed_global, const char* what) {
+    static const uint32_t flags_cases[] = {0x8d5u, 0x000u};
+    g_test_speed_site = fn;
+    for (size_t i = 0; i < sizeof(flags_cases) / sizeof(flags_cases[0]); ++i) {
+        g_logical = set_logical;
+        g_test_flags_in = flags_cases[i];
+        test_call_speed_site();
+        assert(g_logical == exp_logical && *speed_global == exp_global);
+        test_speed_registers_intact(what);
+    }
 }
 
 static void test_speed_sites(void) {
@@ -96,31 +121,24 @@ static void test_speed_sites(void) {
     g_test_xmm_in[3][0] = 0.25f;                  /* what the ECL site is about to store */
 
     float saved_logical = g_logical, saved_factor = g_factor;
-    g_logical = 7; g_factor = 0.5f;
+    g_factor = 0.5f;
 
     /* A permanent store of 1.0: the logical speed becomes 1.0 and the global gets the factor. */
-    g_test_speed_site = (void (*)(void))(code + 0x000);
-    test_call_speed_site();
-    assert(g_logical == 1.0f && speed_global == 0.5f);
-    test_speed_registers_intact("the permanent store's stub");
+    test_speed_site_with_flags((void (*)(void))(code + 0x000), 7.0f, 1.0f, 0.5f, &speed_global,
+                               "the permanent store's stub");
 
     /* A temporary store of 1.0: the global gets the factor, the logical speed is untouched,
        because the game will put the raw value it saved back itself. */
-    g_logical = 7;
-    g_test_speed_site = (void (*)(void))(code + 0x020);
-    test_call_speed_site();
-    assert(g_logical == 7 && speed_global == 0.5f);
-    test_speed_registers_intact("the temporary store's stub");
+    test_speed_site_with_flags((void (*)(void))(code + 0x020), 7.0f, 7.0f, 0.5f, &speed_global,
+                               "the temporary store's stub");
 
     /* And a store from a register: the value is the new logical speed, scaled on the way in. */
-    g_test_speed_site = (void (*)(void))(code + 0x040);
-    test_call_speed_site();
-    assert(g_logical == 0.25f && speed_global == 0.125f);
-    test_speed_registers_intact("the register store's stub");
+    test_speed_site_with_flags((void (*)(void))(code + 0x040), 7.0f, 0.25f, 0.125f, &speed_global,
+                               "the register store's stub");
 
     g_logical = saved_logical; g_factor = saved_factor; g_game = real;
     VirtualFree(code, 0, MEM_RELEASE);
-    puts("PASS: speed stubs capture an immediate, an XMM register, and leave every register intact");
+    puts("PASS: speed stubs capture an immediate, an XMM register, and preserve registers and EFLAGS");
 }
 
 /* The fixed-point movement stub, which is the other piece of hand-written SSE in the patch and

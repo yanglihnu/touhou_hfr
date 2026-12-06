@@ -156,3 +156,51 @@ assert u.reg_read(UC_X86_REG_EIP) == 0x4393e9
 assert abs(loop_iterations - 60 * UPTIME_SECONDS) <= 1, loop_iterations
 assert u.reg_read(UC_X86_REG_FPTAG) == 0xffff
 print(f'PASS: native pre-draw loop executes {loop_iterations:,} iterations for the clock jump')
+
+# Stage transitions leave Supervisor+0x39c ([0x491fc4]) == 0 and GameManager::on_registration
+# preserves ZF across the patched SPEED_ONE_PERM write to 0x476f78 before branching at 0x4178c7.
+# GameManager::dtor likewise relies on ZF across the patched write at 0x417ca9 before 0x417cb8.
+OP_SHIM = (
+    b'\x31\xc0'                      # xor eax, eax
+    b'\x83\xc0\x01'                  # add eax, 1 (force ZF=0 inside ops[s->op])
+    b'\xba\x00\x00\x80\x3e'          # mov edx, 0x3e800000 (0.25f)
+    b'\x89\x15\x78\x6f\x47\x00'      # mov dword ptr [0x476f78], edx
+    b'\xc3'                          # ret
+)
+SAVED_OPS = []
+for site in (0x4178b1, 0x417ca9):
+    assert bytes(u.mem_read(site, 1)) == b'\xe8', f'expected patched call at {site:#x}'
+    stub_addr = site + 5 + struct.unpack('<i', u.mem_read(site + 1, 4))[0]
+    stub_bytes = bytes(u.mem_read(stub_addr, 128))
+    call_off = stub_bytes.index(b'\x0f\x11\x7c\x24\x70\xe8') + 5
+    op_addr = stub_addr + call_off + 5 + struct.unpack('<i', stub_bytes[call_off + 1:call_off + 5])[0]
+    if all(addr != op_addr for addr, _ in SAVED_OPS):
+        map_region(op_addr, len(OP_SHIM))
+        SAVED_OPS.append((op_addr, bytes(u.mem_read(op_addr, len(OP_SHIM)))))
+        u.mem_write(op_addr, OP_SHIM)
+        u.ctl_remove_cache(op_addr, op_addr + len(OP_SHIM))
+
+try:
+    for reset_stats, expected_pc in ((0, 0x4179e9), (1, 0x4178cd)):
+        reset()
+        wi(0x476f78, 0)
+        wi(0x491fc4, reset_stats)
+        u.reg_write(UC_X86_REG_EDI, 0)
+        pc = run(0x4178ab, 0x4179e9, 0x4178cd)
+        assert pc == expected_pc, f'reset_stats={reset_stats}: stopped at {pc:#x}, wanted {expected_pc:#x}'
+        assert rf(0x476f78) == 0.25 and ri(0x474c88) == 0 and ri(0x474c8c) == 0
+        assert u.reg_read(UC_X86_REG_ESP) == STACK
+
+    for next_scene, expected_pc in ((0xa, 0x417cba), (0x7, 0x417d26)):
+        reset()
+        wi(0x476f78, 0)
+        wi(0x491fb8, next_scene)
+        pc = run(0x417c98, 0x417cba, 0x417d26)
+        assert pc == expected_pc, f'next_scene={next_scene}: stopped at {pc:#x}, wanted {expected_pc:#x}'
+        assert rf(0x476f78) == 0.25 and u.reg_read(UC_X86_REG_EBX) == 2
+        assert u.reg_read(UC_X86_REG_ESP) == STACK
+finally:
+    for op_addr, orig in SAVED_OPS:
+        u.mem_write(op_addr, orig)
+        u.ctl_remove_cache(op_addr, op_addr + len(orig))
+print('PASS: TH10 speed stubs preserve EFLAGS across GameManager stage-transition and dtor branches')
