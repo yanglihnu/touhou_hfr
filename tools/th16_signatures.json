@@ -1,0 +1,322 @@
+[
+ {
+  "address": "0x401460",
+  "bytes": "55 8b ec 51 80",
+  "description": "the update runner's entry, replaced by a jump to the replacement"
+ },
+ {
+  "address": "0x459f79",
+  "bytes": "e8 22 09 00 00",
+  "description": "frame call 1 (0x45a8a0, the automatic-latency frame function)"
+ },
+ {
+  "address": "0x459f97",
+  "bytes": "e8 d4 0e 00 00",
+  "description": "frame call 2 (0x45ae70, the wait-mode frame function this profile describes)"
+ },
+ {
+  "address": "0x459fa3",
+  "bytes": "e8 a8 0c 00 00",
+  "description": "frame call 3 (0x45ac50, the software-mode frame function)"
+ },
+ {
+  "address": "0x45af90",
+  "bytes": "80 3d c9 12 4c 00 01",
+  "description": "latency_cmp: cmp byte [0x4c12c9],1 -- the last byte becomes 0x7f"
+ },
+ {
+  "address": "0x45b106",
+  "bytes": "e8 c5 0a fe ff",
+  "description": "the screenshot call"
+ },
+ {
+  "address": "0x40160a",
+  "bytes": "8b 4f 24 8b 47 08 ff d0",
+  "description": "the draw runner's dispatch"
+ },
+ {
+  "address": "0x468490",
+  "bytes": "55 8b ec 83 e4 f8 83 ec 18",
+  "description": "the per-VM sprite draw; the VM is its first stack argument"
+ },
+ {
+  "address": "0x42cbfb",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "game state change"
+ },
+ {
+  "address": "0x42d23f",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "stage set-up"
+ },
+ {
+  "address": "0x43b530",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "supervisor reset"
+ },
+ {
+  "address": "0x4428fd",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "player respawn / end-of-stage sequence"
+ },
+ {
+  "address": "0x43f1cb",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "1.0 while the pause menu is up"
+ },
+ {
+  "address": "0x43f325",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "1.0 while the pause menu is up"
+ },
+ {
+  "address": "0x43f4d6",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "1.0 while the pause menu is up"
+ },
+ {
+  "address": "0x43f662",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "1.0 while the pause menu is up"
+ },
+ {
+  "address": "0x45f9b9",
+  "bytes": "c7 05 88 57 4a 00 00 00 80 3f",
+  "description": "1.0 for a sprite \"unaffected by slow-motion\""
+ },
+ {
+  "address": "0x4225c4",
+  "bytes": "f3 0f 11 05 88 57 4a 00",
+  "description": "the script instruction that sets the speed"
+ },
+ {
+  "address": "0x41214b",
+  "bytes": "8b 46 24 85 c0 74 04 48 89 46 24",
+  "description": "the bullet's wait counter"
+ },
+ {
+  "address": "0x412440",
+  "bytes": "8b 46 24 85 c0 74 04 48 89 46 24 8b 86 58 0c 00 00 85 c0 7e 07 48 89 86 58 0c 00 00",
+  "description": "the wait counter and the collision countdown"
+ },
+ {
+  "address": "0x4121f9",
+  "bytes": "8b 86 50 14 00 00 83 f8 03 0f 8c 1e 01 00 00 0f 85 b1 00 00 00",
+  "description": "state 5: the cancel effect on \"the integer is 3\""
+ },
+ {
+  "address": "0x412008",
+  "bytes": "b8 01 00 00 00 66 89 86 72 0c 00 00",
+  "description": "the state 2 -> 1 promotion"
+ },
+ {
+  "address": "0x42f553",
+  "bytes": "83 87 60 0c 00 00 ff 0f 89 ff 0a 00 00",
+  "description": "state 6 despawn countdown"
+ },
+ {
+  "address": "0x42f981",
+  "bytes": "8b 87 60 0c 00 00 85 c0 7e 1b 48 89 87 60 0c 00 00 85 c0 0f 8f bd 06 00 00",
+  "description": "state 1 wait countdown"
+ },
+ {
+  "address": "0x4300a3",
+  "bytes": "f3 0f 58 05 38 44 49 00 f3 0f 11 81 74 b9 e4 00",
+  "description": "the graze slow-down's recovery"
+ },
+ {
+  "address": "0x42f723",
+  "bytes": "f3 0f 10 87 20 0c 00 00 f3 0f 5c c5",
+  "description": "state 3 season item scatter deceleration"
+ },
+ {
+  "address": "0x44259c",
+  "bytes": "ff 24 85 08 37 44 00",
+  "description": "the life-state dispatch"
+ },
+ {
+  "address": "0x4420b5",
+  "bytes": "f3 0f 2c 87 64 66 01 00",
+  "description": "fixed-point movement, y"
+ },
+ {
+  "address": "0x4420bd",
+  "bytes": "f3 0f 2c 8f 60 66 01 00",
+  "description": "fixed-point movement, x"
+ },
+ {
+  "address": "0x442bda",
+  "bytes": "8b 87 28 06 00 00 3b 87 24 06 00 00 74 31",
+  "description": "the invincibility blink guard"
+ },
+ {
+  "address": "0x4421be",
+  "bytes": "ff 87 84 66 01 00",
+  "description": "the focus counter"
+ },
+ {
+  "address": "0x442416",
+  "bytes": "83 f8 1e 0f 8c a5 00 00 00",
+  "description": "the option approach (main + sub-season)"
+ },
+ {
+  "address": "0x442d7f",
+  "bytes": "c7 87 88 66 01 00 00 00 80 3f",
+  "description": "the speed-modifier reset (preserves bomb buff across minor ticks)"
+ },
+ {
+  "address": "0x442a4d",
+  "bytes": "f3 0f 10 47 a0 33 c9 f3 0f 58 47 9c",
+  "description": "shot rate 1"
+ },
+ {
+  "address": "0x442a6e",
+  "bytes": "f3 0f 10 47 a8 f3 0f 58 47 a4",
+  "description": "shot rate 2"
+ },
+ {
+  "address": "0x442ad4",
+  "bytes": "8b 47 fc 89 47 f8 85 c9 74 2c",
+  "description": "the shot's hit-cadence timer"
+ },
+ {
+  "address": "0x445759",
+  "bytes": "8b 47 2c 85 c0 74 0d 8b 4d c8 ff d0",
+  "description": "the weapon update callback dispatch (main + seasonal shots)"
+ },
+ {
+  "address": "0x4451eb",
+  "bytes": "e8 00 de fb ff",
+  "description": "the fire routine's muzzle motion step: call with logical speed"
+ },
+ {
+  "address": "0x445a50",
+  "bytes": "3b 83 24 06 00 00 75 0b",
+  "description": "shots against enemies: the state-timer guard"
+ },
+ {
+  "address": "0x43ac9f",
+  "bytes": "8b 14 85 b0 0e 49 00",
+  "description": "timer_rewind's rate lookup"
+ },
+ {
+  "address": "0x4459b5",
+  "bytes": "8b 06 89 46 fc 85 c9 74 25",
+  "description": "the weapon timer's tick"
+ },
+ {
+  "address": "0x4403f1",
+  "bytes": "e8 0a 80 00 00",
+  "description": "save call (pause menu)"
+ },
+ {
+  "address": "0x454034",
+  "bytes": "e8 c7 43 ff ff",
+  "description": "save call (end of game)"
+ },
+ {
+  "address": "0x447ad4",
+  "bytes": "e8 37 11 00 00",
+  "description": "load call that plays, mode 1"
+ },
+ {
+  "address": "0x447c67",
+  "bytes": "e8 a4 0f 00 00",
+  "description": "load call that plays, mode 2"
+ },
+ {
+  "address": "0x447f6b",
+  "bytes": "e8 a0 0c 00 00",
+  "description": "load call that peeks: read, never written"
+ },
+ {
+  "address": "0x451610",
+  "bytes": "e8 fb 75 ff ff",
+  "description": "load call that peeks: read, never written"
+ },
+ {
+  "address": "0x401567",
+  "bytes": "5f 8b c6 5e 5b 8b e5 5d c3",
+  "description": "the runner's epilogue; runner_ret is its last byte, 0x40156f"
+ },
+ {
+  "address": "0x45aebd",
+  "bytes": "e8 9e 65 fa ff",
+  "description": "the frame function's call into the update runner"
+ },
+ {
+  "address": "0x45ae7f",
+  "bytes": "68 60 15 4c 00 c7 05 b8 17 4c 00 60 15 4c 00",
+  "description": "the frame context and its value"
+ },
+ {
+  "address": "0x45aeb3",
+  "bytes": "c7 05 bc 17 4c 00 02 00 00 00",
+  "description": "the frame flag, 2"
+ },
+ {
+  "address": "0x45aec6",
+  "bytes": "b9 68 1a 4c 00 e8 60 80 fa ff",
+  "description": "the end-of-pass cleanup and its object"
+ },
+ {
+  "address": "0x45ae74",
+  "bytes": "8b 0d 48 0f 4c 00 e8 01 ac 00 00",
+  "description": "the sprite batch flush and its manager"
+ },
+ {
+  "address": "0x401d50",
+  "bytes": "55 8b ec 81 ec 04 01 00 00",
+  "description": "poll_input's entry"
+ },
+ {
+  "address": "0x447ffd",
+  "bytes": "a1 c8 52 4a 00 a3 cc 52 4a 00",
+  "description": "the record node: previous = game input"
+ },
+ {
+  "address": "0x448018",
+  "bytes": "f7 05 cc 12 4c 00 00 02 00 00",
+  "description": "\"hold shot to focus\": option bit 0x200"
+ },
+ {
+  "address": "0x4017a0",
+  "bytes": "55 8b ec 8b 55 08 56 8b",
+  "description": "remove_node, node on the stack"
+ },
+ {
+  "address": "0x45ae70",
+  "bytes": "56 57 8b f9 8b 0d 48 0f 4c 00",
+  "description": "the frame function (wait mode)"
+ },
+ {
+  "address": "0x43bbd0",
+  "bytes": "53 8b dc 83 ec 08 83 e4 f8 83",
+  "description": "the screenshot routine"
+ },
+ {
+  "address": "0x45ac50",
+  "bytes": "56 8b f1 e8 d8 04 00 00 f2 0f",
+  "description": "frame function 3 (software mode)"
+ },
+ {
+  "address": "0x45a8a0",
+  "bytes": "f6 05 1c 9d 4d 00 40 56 8b f1",
+  "description": "frame function 1 (automatic latency)"
+ },
+ {
+  "address": "0x448400",
+  "bytes": "55 8b ec 81 ec 34 01 00 00 a1",
+  "description": "replay save"
+ },
+ {
+  "address": "0x448c10",
+  "bytes": "55 8b ec b8 08 10 00 00 e8 e3",
+  "description": "replay load"
+ },
+ {
+  "address": "0x46efa0",
+  "bytes": "55 8b ec 8b 45 08 56 8b f1 85",
+  "description": "anm_get_vm"
+ }
+]

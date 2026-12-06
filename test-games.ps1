@@ -80,6 +80,7 @@ $Traits = @{
     TH13 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
     TH14 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $true  }
     TH15 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
+    TH16 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
     TH18 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
     TH20 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
 }
