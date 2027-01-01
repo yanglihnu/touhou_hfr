@@ -1,15 +1,17 @@
 # Touhou HFR
 
+> **English** | [简体中文](README_ZH.md)
+
 Runs Touhou at your monitor's refresh rate. On a 144, 240 or 360 Hz display the game is drawn —
 and the player, bullets and shots move — that many times a second, while game logic keeps its
 60 Hz schedule.
 
 Also: a resizable window, borderless fullscreen, pixel-art upscaling filters, optional dimming
-of backgrounds and effects, and an in-game settings menu on **F11**.
+of backgrounds and effects, and an in-game settings menu on **F11** (English & Simplified Chinese).
 
 Install the patch by copying the files below into the game's folder. Remove those files to uninstall.
 
-**[Download the latest release](https://github.com/vittorioromeo/th12_hfr/releases)** · [Changelog](CHANGELOG.md) · **[简体中文说明与汉化启动配置 (README_ZH.md)](README_ZH.md)**
+**[Download the latest release](https://github.com/yanglihnu/touhou_hfr/releases)** · [Changelog](CHANGELOG.md) · Based on upstream [vittorioromeo/th12_hfr](https://github.com/vittorioromeo/th12_hfr)
 
 | [![Touhou HFR — v0.4 showcase](https://img.youtube.com/vi/EmfJLZxlHZI/hqdefault.jpg)](https://www.youtube.com/watch?v=EmfJLZxlHZI) | [![Touhou HFR — High Framerate and Refresh Rate Patch](https://img.youtube.com/vi/H7FcMXPgPFQ/hqdefault.jpg)](https://www.youtube.com/watch?v=H7FcMXPgPFQ) |
 | :---: | :---: |
@@ -82,6 +84,27 @@ Do not add the 32-bit `dinput8.dll` there. ReShade also installs as `dxgi.dll`; 
 two can be present.
 
 Upgrading from the old `th11_hfr` / `th12_hfr` patches: see [docs/UPGRADING.md](docs/UPGRADING.md).
+
+### Simplified Chinese & portable setup
+
+For Simplified Chinese installations on any machine or directory layout, use the bundled portable
+helpers — `setup_cn.bat` (interactive menu or drag-and-drop a game/collection folder) or
+`install_cn.ps1` (`-LaunchMode auto|thcrap|standalone|official`, `-ChineseExe`,
+`-ThcrapDirectory`, `-ThcrapProfile`, `-Th20Archive`, `-DryRun`), together with the
+Chinese-commented template `touhou_hfr_cn.ini`:
+
+- **Portable relative paths**: `install_cn.ps1` writes same-drive relative `thcrap_dir` paths and
+  auto-extracts `.lnk` shortcuts; `touhou_hfr_cn.exe` probes `.\thcrap`, `..\thcrap`, and
+  `..\..\thcrap` and scans `thcrap\config\*.js` for Chinese profiles automatically.
+- **All 3 Chinese ecosystems**: supports **thcrap** (any loader layout and Chinese `.js` profile),
+  **standalone Chinese** (`thXXc.exe` localization kernels, custom loader/wrapper EXEs, `.dat` or
+  verified static Chinese EXEs, and Steam TH20), and **official Chinese** (TH06 New Classic x64,
+  Steam DRM copies via `dinput8.dll` + `language=zh-cn`, and direct EXEs).
+- **Bilingual F11 menu**: `[video] language=auto` switches the in-game F11 menu to Simplified
+  Chinese automatically when launched via `touhou_hfr_cn.exe` (or `--hfr-zh-hans` / `thXXc.exe` /
+  Chinese `thcrap` launches) and can be toggled live between Auto, English, and Simplified Chinese.
+
+Full Chinese documentation and per-scenario instructions: **[README_ZH.md](README_ZH.md)**.
 
 ## Using it
 
@@ -253,7 +276,9 @@ only this patch installed. Details: [docs/OTHER_MODS.md](docs/OTHER_MODS.md).
   bullet that would skip past the hitbox between two 60 Hz frames can now hit. Some timers
   also start a frame early. Patterns may differ slightly from 60 Hz play.
 - Replay parity against the stock game has not been verified over full runs.
-- Internal resolution is complete on TH13 only; other games lack sprite-snapping support.
+- Internal resolution (`internal_scale > 1`) with sub-pixel sprite snapping (`sprite_round_sites`)
+  and 2D tile-seam clamping is implemented on TH07, TH08, and TH10–TH18 (including TH07/TH08
+  `CopyRects` scaling); internal-resolution sprite snapping remains open on TH20.
 - `dim_special` only affects TH13 (divine spirits) and TH16 (season items).
 
 More on replays: [docs/REPLAYS.md](docs/REPLAYS.md).
@@ -265,33 +290,32 @@ bullets, the player, items and lasers, sub-tick input, interpolated enemies and 
 replays that carry their recording rate and per-tick input, dimming and the full video path.
 TH15 has had less play time than the others.
 
-Not covered: the English and Steam executables (unverified), script-level dim rules, and
-internal-resolution sprite snapping.
+Not covered: the English and Steam executables (unverified) and script-level dim rules.
 
 ## Touhou 16
 
 TH15's engine, ported at the same level: display-rate movement for bullets, the player, her shots,
 items, season items and lasers; sub-tick input; interpolated enemies and all 12 main/sub-season
 options; replays that carry their recording rate and per-tick input; dimming (`dim_special` for
-season items) and the video path. Season releases, bombs, effects and the stage background still
-move in 60 Hz steps.
+season items) and the full video path (including `internal_scale` sprite snapping and tile-seam
+clamping). Season releases, bombs, effects and the stage background still move in 60 Hz steps.
+Live-verified on Windows at 144 Hz (including `internal_scale=2` and Simplified Chinese
+`th16c.exe`).
 
-Not covered: the English and Steam executables (unverified), script-level dim rules,
-internal-resolution sprite snapping, and live in-game verification.
+Not covered: the English and Steam executables (unverified) and script-level dim rules.
 
 ## Touhou 18
 
 TH15's engine three games on, ported the same way and at the same level: display-rate movement
 for bullets, the player, her shots, items and lasers; sub-tick input; interpolated enemies and
-options; replays that carry their recording rate and per-tick input; dimming and the video path.
-The ability cards, bombs, effects and the stage background still move in 60 Hz steps.
+options; replays that carry their recording rate and per-tick input; dimming and the full video
+path (including `internal_scale` sprite snapping and tile-seam clamping). The ability cards,
+bombs, effects and the stage background still move in 60 Hz steps.
 
-New in this build. Under Wine the patched game is identical to stock frame for frame at 60 Hz
-through the title demo, and a recording and its playback agree on every frame at 120 and
-144 Hz; on Windows it has had a first play session and little more — please report what you
-see. Not covered: the English
-executable (unverified), thprac and thcrap (untested), script-level dim rules, and
-internal-resolution sprite snapping.
+Live-verified on Windows at 144 Hz (including `internal_scale=2` and Simplified Chinese
+`th18c.exe`) and frame-verified under Wine at 60/120/144 Hz — please report what you see. Not
+covered: the English executable (unverified), thprac and thcrap (untested), and script-level dim
+rules.
 
 ## Touhou 20
 
@@ -394,8 +418,10 @@ the porting procedure; [docs/](docs/README.md) has everything else, including
 
 ## Credits
 
-Developed by Vittorio Romeo with AI assistance: OpenAI's ChatGPT for the original TH12 patch
-and the shared runtime, Anthropic's Claude from the scaler onward. Commits name their co-author.
+Based on upstream **[vittorioromeo/th12_hfr](https://github.com/vittorioromeo/th12_hfr)**,
+originally developed by Vittorio Romeo with AI assistance (OpenAI's ChatGPT for the original TH12
+patch and shared runtime; Anthropic's Claude from the scaler onward). Commits name their
+co-authors.
 
 | Component | Author | Licence | Used for |
 | --- | --- | --- | --- |

@@ -13,7 +13,7 @@ The two documents a newcomer needs are at the repository root:
 | [BUILDING.md](BUILDING.md) | Toolchains and build commands. |
 | [TESTING.md](TESTING.md) | What the two test suites cover, how they differ, and what still has to be checked by hand. |
 | [OTHER_MODS.md](OTHER_MODS.md), [REPLAYS.md](REPLAYS.md), [UPGRADING.md](UPGRADING.md), [CREDITS.md](CREDITS.md) | User-facing detail moved out of the README. |
-| [README_ZH.md](../README_ZH.md) | Simplified Chinese user guide: localization setup (`thcrap`, `thXXc.exe`, Steam TH20, TH06 New Classic), `install_cn.ps1` / `setup_cn.bat`, `touhou_hfr_cn.ini`, and the localized F11 menu. |
+| [README_ZH.md](../README_ZH.md) | Complete Simplified Chinese README & localization guide (`thcrap`, standalone Chinese, official Chinese, `install_cn.ps1` / `setup_cn.bat`, `touhou_hfr_cn.ini`, bilingual F11 menu, full settings & per-game notes). |
 | [FIXED_STEP_RESEARCH.md](FIXED_STEP_RESEARCH.md) | Separating simulation from presentation: the current timing paths, measured step sizes, implementation scope, replay/input risks and a staged migration plan. |
 
 ## Per-game records
