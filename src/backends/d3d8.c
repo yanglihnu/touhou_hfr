@@ -22,7 +22,7 @@ static void* WINAPI hook_Direct3DCreate8(UINT sdk) {
         }
     }
     HMODULE d9 = LoadLibraryA("d3d9.dll");
-    orig_Direct3DCreate9 = d9 ? (Direct3DCreate9Fn)GetProcAddress(d9, "Direct3DCreate9") : NULL;
+    orig_Direct3DCreate9 = d9 ? (Direct3DCreate9Fn)(void*)GetProcAddress(d9, "Direct3DCreate9") : NULL;
     if (!orig_Direct3DCreate9) return orig_Direct3DCreate8(sdk);
     void* result = hfr_bridge_create8(hook_Direct3DCreate9(D3D_SDK_VERSION));
     if (!result) {

@@ -30,6 +30,8 @@ static const struct FixedSignature th06nc_signatures[] = {
     {0x3c030, 10, {0x48,0x8b,0x43,0x08,0x48,0x8b,0x4b,0x38,0xff,0xd0}},
     {0x1161d, 12, {0xf3,0x0f,0x10,0x8b,0x58,0x02,0x00,0x00,0xf3,0x0f,0x58,0x0b}},
     {0x11714, 7, {0x8b,0x43,0xf8,0x48,0x8d,0x53,0x0c}},
+    /* Laser graze flag (`sete al; mov byte ptr [rsp+0x28],al`) before CheckLaserHit (0x11883). */
+    {0x11876, 7, {0x0f,0x94,0xc0,0x88,0x44,0x24,0x28}},
     {0x11796, 9, {0x41,0x89,0x07,0xff,0xc0,0x41,0x89,0x47,0x04}},
     {0x1102c, 26, {0xf3,0x0f,0x10,0x53,0x30,0xf3,0x0f,0x58,0x53,0x08,0x48,0x8b,0x83,0x50,0x01,0x00,0x00,0xf3,0x0f,0x11,0x53,0x30,0xf3,0x0f,0x10,0x4b}},
     /* The item pool's update, called from the projectile manager's prologue (section 15). */
@@ -98,35 +100,34 @@ static const struct FixedGame th06nc_game = {
     .post_update = 0x45d8b, .post_update_resume = 0x45d97, .audio_counter = 0x509690,
     .wait_site = 0x3c45c, .wait_resume = 0x3c5a1, .frame_epilogue = 0x3c71d, .wait_patch_size = 22,
     .present_call = 0x25a1f1, .graphics_api = 0x8fe20c, .no_vsync = 0x50a204,
-    .sprite_draw = 0x67f0, .sprite_draw_rotated = 0x4dc0, .sprite_draw_menu = 0x36c0, .vm_start = {0x2760, 0x2a20},
+    .vm_hooks = {{0x67f0, 0x4dc0, 0x36c0, {0x2760, 0x2a20}}},
     .vm_position = 0xc8, .vm_age = 0xb8, .vm_script = 0xf8, .vm_flags = 0xc4,
     .vm_rotation = 0x9c, .vm_scale = 0xe4, .fps_counter = 0xc2232c,
     .update_list = 0x4f1440, .draw_list = 0x4f1400,
     .node_priority = 0x00, .node_callback = 0x08, .node_next = 0x28, .node_argument = 0x38,
-    .player_motion = 0x69388, .player_motion_resume = 0x693a0, .player_motion_size = 24,
-    .player = 0x4ff3a0, .bounds = 0x4ff0e0, .input_poll = 0x12be0, .replay_suspect = 0x4f27b2,
+    .input_poll = 0x12be0, .replay_suspect = 0x4f27b2,
     .pl_position = 0x7730, .pl_scale = 0x7710, .pl_speed_straight = 0x7860, .pl_speed_diagonal = 0x7868,
-    /* Sub-stepped projectiles. proj_lasers_const is the pi/2 the relocated laser setup
-       reloads; the skip path leaves it alone because it is callee-saved and restored by
-       the epilogue anyway. */
-    .projectile = 0x10870, .projectile_arg = 0x3ec2a0,
-    /* The motion block is 52 bytes; only its first five are replaced by the jump, because
-       a single patch carries at most 32 bytes and nothing branches into the remainder,
-       which is therefore unreachable. Both halves are frozen so it is still verified. */
-    .proj_motion = 0x1102c, .proj_motion_resume = 0x11060, .proj_motion_size = 5,
-    .proj_states = 0x10982, .proj_states_resume = 0x1098b, .proj_states_skip = 0x11021,
-    .proj_states_other = 0x11562, .proj_states_size = 9,
-    .proj_offscreen = 0x11298, .proj_offscreen_resume = 0x1129f, .proj_offscreen_size = 7,
-    .proj_timer = 0x11562, .proj_timer_resume = 0x1156d, .proj_timer_size = 11,
-    /* Lasers extend from a fixed origin: the head at [rbx] grows by the speed at [rbx+0x258]
-       and the tail follows it, so scaling that one add sub-steps the whole beam and its
-       collision. Its per-laser timer and animation step are gated with everything else. */
-    .proj_laser_growth = 0x1161d, .proj_laser_growth_resume = 0x11629, .proj_laser_growth_size = 12,
-    .proj_laser_timer = 0x11714, .proj_laser_timer_resume = 0x1171b,
-    .proj_laser_timer_skip = 0x1172f, .proj_laser_timer_size = 7,
-    .proj_epoch = 0x11796, .proj_epoch_resume = 0x1179f, .proj_epoch_size = 9,
-    .item_call = 0x108e7, .item_update = 0x42980,
-    .proj_sprite_call = 0x1154e, .proj_sprite_step = 0x69b0,
+    .pl_state = 0x7898, .pl_vm = 0x78c8,
+    .motion = {{
+        .player_motion = 0x69388, .player_motion_resume = 0x693a0, .player_motion_size = 24,
+        .player = 0x4ff3a0, .bounds = 0x4ff0e0,
+        /* .proj_active_count left 0: no local 2026-09-07 EXE is available to verify 0x3ec2a0+0xf5008 directly. */
+        .projectile = 0x10870, .projectile_arg = 0x3ec2a0,
+        /* The native motion block spans 52 bytes. The first five are patched,
+           and both halves are checked before the remainder can be skipped. */
+        .proj_motion = 0x1102c, .proj_motion_resume = 0x11060, .proj_motion_size = 5,
+        .proj_states = 0x10982, .proj_states_resume = 0x1098b, .proj_states_skip = 0x11021,
+        .proj_states_other = 0x11562, .proj_states_size = 9,
+        .proj_offscreen = 0x11298, .proj_offscreen_resume = 0x1129f, .proj_offscreen_size = 7,
+        .proj_timer = 0x11562, .proj_timer_resume = 0x1156d, .proj_timer_size = 11,
+        .proj_laser_growth = 0x1161d, .proj_laser_growth_resume = 0x11629, .proj_laser_growth_size = 12,
+        .proj_laser_timer = 0x11714, .proj_laser_timer_resume = 0x1171b,
+        .proj_laser_timer_skip = 0x1172f, .proj_laser_timer_size = 7,
+        .proj_laser_graze = 0x11876, .proj_laser_graze_resume = 0x1187d, .proj_laser_graze_size = 7,
+        .proj_epoch = 0x11796, .proj_epoch_resume = 0x1179f, .proj_epoch_size = 9,
+        .item_call = 0x108e7, .item_update = 0x42980,
+        .proj_sprite_call = 0x1154e, .proj_sprite_step = 0x69b0,
+    }},
     .vm_colour = 0xec,
     .draw_dispatch = 0x3c030, .draw_dispatch_resume = 0x3c03a, .draw_dispatch_size = 10,
     .dim_rules = th06nc_dim, .dim_rule_count = sizeof th06nc_dim / sizeof *th06nc_dim,

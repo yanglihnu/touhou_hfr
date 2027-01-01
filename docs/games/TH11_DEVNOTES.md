@@ -171,8 +171,10 @@ argument on the stack. Movement is `0x430290`.
   attached-laser positioning `0x435330`. Homing and gravity run only when the shot's integer
   timer changes (`EDX+0` vs `EDX+4`); laser anchoring is unconditional. The shot's positional
   integration continues on sub-ticks.
-- **Once-per-frame guards**: the player death-drop equality at `0x4312c6` and the periodic
-  counter at `0x431ab6` (timer `ESI+0x944`).
+- **Player life states.** At `0x43108e`, only state 1 dispatches on minor ticks. The death and
+  stage-clear timer reads logical speed on the boundary at `0x4319c5`. The frame-three drop at
+  `0x4312c6` checks the previous boundary. The periodic counter at `0x431ab6` uses the object
+  timer at `ESI+0x944`.
 - **Enemy hit-test guard** at `0x434814`: enemy shot-hit processing stays at enemy frame
   cadence. The guard compares saved float timer samples (`g_ptf_prev` / `g_ptf_cur`) instead of
   requiring the last sub-tick to have crossed an integer timer value.
@@ -197,8 +199,9 @@ argument on the stack. Movement is `0x430290`.
   VM timers.
 - **Enemies**: EnemyManager `0x4a8d7c`, list `+0x68`. Enemy position `+0x1070`, sprite IDs
   `+0x111c` (eight entries), flags `+0x25bc`. TH12's per-slot offset/parent arrays do not
-  exist here. Interpolation (`th11_place_enemy`) follows the TH11 position helper: add
-  `(224,16,0)` and propagate to child VMs when the parent VM's `+0x18` is zero.
+  exist here. The native position helper at `0x4563a0` applies `(224,16,0)` and places
+  child VMs when the parent VM's `+0x18` is zero. `th11_queue_enemy_sprites` supplies
+  the same render displacement to the root and each child.
   Background-relative enemies (`flags & 0x400000`) keep the game's positioning.
 
 ## 6. Draw list, sprite VMs and dimming data

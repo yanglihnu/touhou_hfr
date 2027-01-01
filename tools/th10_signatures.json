@@ -170,8 +170,23 @@
   "bytes": "c7 05 78 6f 47 00 00 00 80 3f"
  },
  {
+  "address": "0x40636c",
+  "bytes": "66 89 9d 46 04 00 00",
+  "description": "bullet state 2->1 spawn promotion"
+ },
+ {
   "address": "0x406584",
   "bytes": "8b 45 04 85 c0"
+ },
+ {
+  "address": "0x407e02",
+  "bytes": "e8 39 41 04 00",
+  "description": "bullet ex_wrap_x constant -1"
+ },
+ {
+  "address": "0x407eba",
+  "bytes": "e8 81 40 04 00",
+  "description": "bullet ex_wrap_y constant -1"
  },
  {
   "address": "0x411c3d",
@@ -238,6 +253,11 @@
   "bytes": "8b 87 74 44 00 00"
  },
  {
+  "address": "0x42574a",
+  "bytes": "ff 24 85 44 63 42 00",
+  "description": "player state dispatch"
+ },
+ {
   "address": "0x425aa9",
   "bytes": "83 bd 78 04 00 00 03"
  },
@@ -258,17 +278,28 @@
   "bytes": "d9 47 e0 d8 03 d9 1b d9 47 e8 d8 47 e4 d9 5f e4"
  },
  {
+  "address": "0x425dde",
+  "bytes": "8b 4f 24 89 4f 20 8b 4f 2c",
+  "description": "dmgvol countdown timer"
+ },
+ {
+  "address": "0x425eb5",
+  "bytes": "8b 85 78 04 00 00",
+  "description": "invuln blink timer read"
+ },
+ {
+  "address": "0x426194",
+  "bytes": "8b 8d 80 04 00 00",
+  "description": "player state timer's speed pointer"
+ },
+ {
   "address": "0x426285",
   "bytes": "a1 98 4c 47 00"
  },
  {
-  "address": "0x428243",
-  "bytes": "e8 f8 3c 02 00"
- },
- {
-  "address": "0x42863e",
-  "bytes": "3b 85 74 04 00 00",
-  "description": "enemy hit test: the player-timer guard"
+  "address": "0x4262c7",
+  "bytes": "e8 04 1f 00 00",
+  "description": "fire_bullets call site"
  },
  {
   "address": "0x4283a7",
@@ -277,6 +308,16 @@
  {
   "address": "0x4283b1",
   "bytes": "d9 47 0c d8 47 10"
+ },
+ {
+  "address": "0x428577",
+  "bytes": "8b 44 24 10 8b 57 e4 8b 4f ec 89 10",
+  "description": "shot timer tick"
+ },
+ {
+  "address": "0x428b10",
+  "bytes": "51 56 8b f2 83 7e 40 02",
+  "description": "Reimu homing callback"
  },
  {
   "address": "0x429257",
@@ -315,12 +356,49 @@
   "bytes": "83 ec 08 53 8b"
  },
  {
+  "address": "0x44bf8d",
+  "bytes": "e8 9a 7b 01 00",
+  "description": "Timer::add scaled-path ftol (D5)"
+ },
+ {
   "address": "0x44c2aa",
   "bytes": "d9 06 d8 46 0c d9 1e d9 46 10 d8 46 04 d9 5e 04 d9 46 14 d8 46 08 d9 5e 08"
  },
  {
   "address": "0x44c30f",
   "bytes": "d9 06 83 ec 08"
+ },
+ {
+  "address": "0x442702",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x442710",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x44271e",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x44272c",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x442b62",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x442b70",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x442b7e",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x442b8c",
+  "bytes": "d9 fc"
  },
  {
   "address": "0x449da3",

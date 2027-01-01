@@ -23,8 +23,25 @@ static void fixed_quad_shape(const struct FixedQuadHistory* h, double alpha, int
     float cs = 1.0f, sn = 0.0f; int turning = 0;
     if (la > 0.25f && lb > 0.25f && fabsf(cross) > 1e-4f * sqrtf(la * lb)) {
         float theta = atan2f(cross, dot);
-        if (fabsf(theta) < 1.0f) { cs = cosf(theta * a); sn = sinf(theta * a); turning = 1; }
-        else { cs = 2.0f; }                                /* not a rotation: straight lines */
+        if (fabsf(theta) < 1.0f) {
+            /* Verify all four corners rotated rigidly by ~theta; non-uniform scaling
+               or 3D perspective tilt bends corners in opposite directions and must fall
+               back to linear interpolation instead of twisting the quad. */
+            float c1 = cosf(theta), s1 = sinf(theta);
+            int rigid = 1;
+            for (unsigned c = 1; c < 4 && rigid; ++c) {
+                float ox = h->previous[c][0] - pc[0], oy = h->previous[c][1] - pc[1];
+                float nx = h->current[c][0] - cc[0],  ny = h->current[c][1] - cc[1];
+                float lo2 = ox * ox + oy * oy, ln2 = nx * nx + ny * ny;
+                if (lo2 <= 0.25f || ln2 <= 0.25f) { rigid = 0; break; }
+                float rx = ox * c1 - oy * s1, ry = ox * s1 + oy * c1;
+                if (rx * nx + ry * ny <= 0.0f ||
+                    fabsf(rx * ny - ry * nx) > 0.08f * sqrtf(lo2 * ln2))
+                    rigid = 0;
+            }
+            if (rigid) { cs = cosf(theta * a); sn = sinf(theta * a); turning = 1; }
+            else { cs = 2.0f; }
+        } else { cs = 2.0f; }                              /* not a rotation: straight lines */
     }
     for (unsigned c = 0; c < 4; ++c) {
         if (cs > 1.5f) {
@@ -48,27 +65,35 @@ static void fixed_quad_shape(const struct FixedQuadHistory* h, double alpha, int
         out[c][2] = (predict ? h->current[c][2] : h->previous[c][2]) + (h->current[c][2] - h->previous[c][2]) * a;
     }
 }
-static int fixed_quad_pose(struct FixedQuadHistory* h, uintptr_t key, uintptr_t script, uint64_t tick, int age,
-                          float pos[4][3], double alpha, int predict, float out[4][3]) {
+static int fixed_quad_sample(struct FixedQuadHistory* h, uintptr_t key, uintptr_t script,
+                             uint64_t tick, int age, float pos[4][3]) {
     for (unsigned c = 0; c < 4; ++c) for (unsigned i = 0; i < 3; ++i) if (!isfinite(pos[c][i])) { h->valid = 0; return 0; }
     if (h->key != key || h->script != script || tick > h->tick + 1 || tick < h->tick || age < h->age) {
         if (h->key != key) h->shared_tick = 0;
         h->key = key; h->script = script; h->tick = tick; h->age = age; h->valid = 0;
         memcpy(h->current, pos, sizeof h->current); memcpy(h->previous, pos, sizeof h->previous);
     } else if (tick != h->tick) {
-        float cx = 0, cy = 0, px = 0, py = 0;
-        for (unsigned c = 0; c < 4; ++c) { cx += pos[c][0]; cy += pos[c][1]; px += h->current[c][0]; py += h->current[c][1]; }
-        float dx = (cx - px) * 0.25f, dy = (cy - py) * 0.25f;
+        float cx = 0, cy = 0, cz = 0, px = 0, py = 0, pz = 0;
+        for (unsigned c = 0; c < 4; ++c) {
+            cx += pos[c][0]; cy += pos[c][1]; cz += pos[c][2];
+            px += h->current[c][0]; py += h->current[c][1]; pz += h->current[c][2];
+        }
+        float dx = (cx - px) * 0.25f, dy = (cy - py) * 0.25f, dz = (cz - pz) * 0.25f;
         memcpy(h->previous, h->current, sizeof h->previous); memcpy(h->current, pos, sizeof h->current);
-        h->tick = tick; h->age = age; h->valid = dx * dx + dy * dy < 64.0f * 64.0f;
+        h->tick = tick; h->age = age; h->valid = dx * dx + dy * dy + dz * dz < 64.0f * 64.0f;
         /* A VM that has recently stood in for several sprites still is one: its first draw of a
            tick would otherwise be smoothed from wherever its last draw of the previous tick
            happened to be, which is a different sprite's position (text does this per glyph). */
-        if (h->shared_tick && tick - h->shared_tick < 120) h->valid = 0;
+        if (h->shared_tick && tick >= h->shared_tick && tick - h->shared_tick < 120) h->valid = 0;
     } else if (memcmp(h->current, pos, sizeof h->current)) {
-        h->valid = 0; h->shared_tick = tick; memcpy(h->current, pos, sizeof h->current);
+        h->valid = 0; h->shared_tick = tick ? tick : 1; memcpy(h->current, pos, sizeof h->current);
     }
-    if (!h->valid) return 0;
+    return h->valid;
+}
+
+static int fixed_quad_pose(struct FixedQuadHistory* h, uintptr_t key, uintptr_t script, uint64_t tick, int age,
+                          float pos[4][3], double alpha, int predict, float out[4][3]) {
+    if (!fixed_quad_sample(h, key, script, tick, age, pos)) return 0;
     fixed_quad_shape(h, alpha, predict, out);
     return memcmp(out, pos, sizeof h->current) != 0;
 }

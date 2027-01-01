@@ -41,15 +41,21 @@ static void tex_hook_class(IDirect3DTexture9* t);
 static HRESULT __stdcall hook_CreateTexture(IDirect3DDevice9* dev, UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DTexture9** out, HANDLE* sh) {
     if (g_using_ex) unmanage(&pool, &usage);
     HRESULT hr = orig_CreateTexture(dev, w, h, levels, usage, fmt, pool, out, sh);
-    if (SUCCEEDED(hr) && out && *out && cfg.texture_scale > 1) { tex_hook_class(*out); tex_register(*out); }
+    if (SUCCEEDED(hr) && out && *out && cfg.texture_scale > 1 && !g_tex_generating &&
+        !(usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL))) {
+        tex_hook_class(*out);
+        tex_register(*out);
+    }
     if (SUCCEEDED(hr) && out && *out && cfg.debug) LOG("texture %p %ux%u fmt %d usage 0x%lx", (void*)*out, w, h, (int)fmt, (unsigned long)usage);
     return hr;
 }
 static HRESULT __stdcall hook_CreateVertexBuffer(IDirect3DDevice9* dev, UINT len, DWORD usage, DWORD fvf, D3DPOOL pool, IDirect3DVertexBuffer9** out, HANDLE* sh) {
-    unmanage(&pool, &usage); return orig_CreateVertexBuffer(dev, len, usage, fvf, pool, out, sh);
+    if (g_using_ex) unmanage(&pool, &usage);
+    return orig_CreateVertexBuffer(dev, len, usage, fvf, pool, out, sh);
 }
 static HRESULT __stdcall hook_CreateIndexBuffer(IDirect3DDevice9* dev, UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DIndexBuffer9** out, HANDLE* sh) {
-    unmanage(&pool, &usage); return orig_CreateIndexBuffer(dev, len, usage, fmt, pool, out, sh);
+    if (g_using_ex) unmanage(&pool, &usage);
+    return orig_CreateIndexBuffer(dev, len, usage, fmt, pool, out, sh);
 }
 typedef HRESULT (__stdcall *D3DXCreateTextureFn)(IDirect3DDevice9*, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DTexture9**);
 typedef HRESULT (__stdcall *D3DXCreateTextureFromFileInMemoryExFn)(IDirect3DDevice9*, LPCVOID, UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, DWORD, DWORD, D3DCOLOR, void*, PALETTEENTRY*, IDirect3DTexture9**);
@@ -170,6 +176,9 @@ typedef HRESULT (__stdcall *SetViewportFn)(IDirect3DDevice9*, const D3DVIEWPORT9
 typedef HRESULT (__stdcall *ClearFn)(IDirect3DDevice9*, DWORD, const D3DRECT*, DWORD, D3DCOLOR, float, DWORD);
 typedef HRESULT (__stdcall *DrawPrimitiveUPFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT);
 static SetRenderTargetFn orig_SetRenderTarget; static SetViewportFn orig_SetViewport; static ClearFn orig_Clear; static DrawPrimitiveUPFn orig_DrawPrimitiveUP;
+static HRESULT raw_set_viewport(IDirect3DDevice9* dev, const D3DVIEWPORT9* vp) {
+    return orig_SetViewport ? orig_SetViewport(dev, vp) : dev->lpVtbl->SetViewport(dev, vp);
+}
 static HRESULT __stdcall hook_SetRenderTarget(IDirect3DDevice9* dev, DWORD i, IDirect3DSurface9* s) {
     if (i == 0) g_iscale_active = (s != NULL && s == g_src_surf);
     if (g_dim_trace_frames > 0 && cfg.debug) LOG("draw      SetRenderTarget %lu %p (prio %d)%s", (unsigned long)i, (void*)s, g_draw_prio, s == g_src_surf ? " (game RT)" : s == g_shot_rt ? " (shot RT)" : "");
@@ -191,6 +200,52 @@ static HRESULT __stdcall hook_Clear(IDirect3DDevice9* dev, DWORD n, const D3DREC
     }
     return orig_Clear(dev, n, r, flags, c, z, st);
 }
+/* At internal_scale = N > 1, scaling 2D XYZRHW quads by x' = (x + 0.5)*N - 0.5 places the
+   outermost pixel centers 0.5*(1 - 1/N) texels past [0.5/W, (W - 0.5)/W]. Touhou's 2D sprite
+   defaults leave stage 0 at D3DTADDRESS_WRAP + D3DTEXF_LINEAR, so non-tiling [0, 1] quads
+   (such as the 512px/1024px split title-background tiles and screen-edge quads) bleed 25% of
+   the opposite texture edge into the seam. Pre-transformed XYZRHW vertices bypass fixed-function
+   T&L and ignore D3DTS_TEXTURE0 / D3DTSS_TEXTURETRANSFORMFLAGS, so inspect raw vertex (u, v)
+   directly: temporarily clamp U and/or V to D3DTADDRESS_CLAMP when stage 0 is WRAP and every
+   vertex stays within [0, 1] (genuinely tiling/scrolling quads cross outside [0, 1] and keep
+   WRAP untouched). */
+static void rhw_check_clamp(IDirect3DDevice9* dev, const uint8_t* buf, UINT verts, UINT stride, DWORD fvf,
+                            int* out_clamp_u, int* out_clamp_v, DWORD* out_au, DWORD* out_av) {
+    *out_clamp_u = 0; *out_clamp_v = 0;
+    if (!verts || (fvf & D3DFVF_NORMAL)) return;
+    UINT tex_count = (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+    if (tex_count == 0 || ((fvf >> 16) & 3u) != 0u) return;   /* require 2D (u, v) texcoord 0 */
+    UINT uv_off = 16u + ((fvf & D3DFVF_PSIZE) ? 4u : 0u)
+                      + ((fvf & D3DFVF_DIFFUSE) ? 4u : 0u)
+                      + ((fvf & D3DFVF_SPECULAR) ? 4u : 0u);
+    if (uv_off + 8u > stride) return;
+
+    DWORD au = D3DTADDRESS_WRAP, av = D3DTADDRESS_WRAP;
+    if (FAILED(dev->lpVtbl->GetSamplerState(dev, 0, D3DSAMP_ADDRESSU, &au))) au = D3DTADDRESS_CLAMP;
+    if (FAILED(dev->lpVtbl->GetSamplerState(dev, 0, D3DSAMP_ADDRESSV, &av))) av = D3DTADDRESS_CLAMP;
+    int check_u = (au == D3DTADDRESS_WRAP);
+    int check_v = (av == D3DTADDRESS_WRAP);
+    if (!check_u && !check_v) return;
+
+    int near_u = 0, near_v = 0;
+    for (UINT i = 0; i < verts && (check_u || check_v); ++i) {
+        const float* uv = (const float*)(buf + i * stride + uv_off);
+        float u = uv[0], v = uv[1];
+        if (check_u) {
+            if (!(u >= -1e-6f && u <= 1.0f + 1e-6f)) check_u = 0;
+            else if (u < 0.25f || u > 0.75f) near_u = 1;
+        }
+        if (check_v) {
+            if (!(v >= -1e-6f && v <= 1.0f + 1e-6f)) check_v = 0;
+            else if (v < 0.25f || v > 0.75f) near_v = 1;
+        }
+    }
+    *out_clamp_u = check_u && near_u;
+    *out_clamp_v = check_v && near_v;
+    *out_au = au;
+    *out_av = av;
+}
+
 static HRESULT __stdcall hook_DrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE type, UINT prims, const void* data, UINT stride) {
     DWORD fvf = 0; if (g_frame_draws++ == 0) g_t_first_draw = now_s();
     if (g_dim_trace_frames > 0 && !g_dim_drawing) {
@@ -199,29 +254,48 @@ static HRESULT __stdcall hook_DrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIV
             for (UINT i = 0; i < (prims == 2 ? 4u : 1u); ++i) { const float* q = (const float*)((const uint8_t*)data + i * stride); LOG("draw        v%u %.1f,%.1f uv %.3f,%.3f%s%08lx", i, q[0], q[1], q[(stride / 4) - 2], q[(stride / 4) - 1], (f & D3DFVF_DIFFUSE) ? " colour " : "", (f & D3DFVF_DIFFUSE) ? (unsigned long)((const DWORD*)q)[4] : 0UL); }
     }
     int scale = g_iscale_active && g_iscale > 1 && !g_dim_drawing, fade = dim_draw_fade();
-    if ((scale || fade != 256) && data && stride >= 16 && SUCCEEDED(dev->lpVtbl->GetFVF(dev, &fvf)) && (fvf & D3DFVF_XYZRHW)) {
-        UINT verts = type == D3DPT_TRIANGLELIST ? prims * 3 : type == D3DPT_TRIANGLESTRIP || type == D3DPT_TRIANGLEFAN ? prims + 2 :
-                     type == D3DPT_LINELIST ? prims * 2 : type == D3DPT_LINESTRIP ? prims + 1 : prims;
-        static uint8_t* buf; static UINT cap;
-        UINT need = verts * stride;
-        if (need > cap) { uint8_t* nb = (uint8_t*)realloc(buf, need); if (!nb) return orig_DrawPrimitiveUP(dev, type, prims, data, stride); buf = nb; cap = need; }
-        memcpy(buf, data, need);
-        if (scale) {
-            float n = (float)g_iscale;
-            for (UINT i = 0; i < verts; ++i) { float* v = (float*)(buf + i * stride); v[0] = (v[0] + 0.5f) * n - 0.5f; v[1] = (v[1] + 0.5f) * n - 0.5f; }
-        }
-        if (fade != 256) {
-            DWORD dst = D3DBLEND_INVSRCALPHA; dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
-            if (fvf & D3DFVF_DIFFUSE) dim_fade_vertices(buf, verts, stride, fvf, fade, dst == D3DBLEND_ONE);
-            else {   /* no colour in the vertices: it comes from TEXTUREFACTOR, as for the vertex-buffer sprites */
-                DWORD factor = 0xFFFFFFFF; dev->lpVtbl->GetRenderState(dev, D3DRS_TEXTUREFACTOR, &factor);
-                dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, dim_fade_factor(factor, fade, dst == D3DBLEND_ONE));
-                HRESULT hr = orig_DrawPrimitiveUP(dev, type, prims, buf, stride);
-                dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, factor);
-                return hr;
+    if ((scale || fade != 256) && prims > 0 && data && stride >= 16 && SUCCEEDED(dev->lpVtbl->GetFVF(dev, &fvf))) {
+        if ((fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW) {
+            UINT verts = type == D3DPT_TRIANGLELIST ? prims * 3 : type == D3DPT_TRIANGLESTRIP || type == D3DPT_TRIANGLEFAN ? prims + 2 :
+                         type == D3DPT_LINELIST ? prims * 2 : type == D3DPT_LINESTRIP ? prims + 1 : prims;
+            static uint8_t* buf; static UINT cap;
+            UINT need = verts * stride;
+            if (need > cap) { uint8_t* nb = (uint8_t*)realloc(buf, need); if (!nb) return orig_DrawPrimitiveUP(dev, type, prims, data, stride); buf = nb; cap = need; }
+            memcpy(buf, data, need);
+            int clamp_u = 0, clamp_v = 0;
+            DWORD orig_au = D3DTADDRESS_WRAP, orig_av = D3DTADDRESS_WRAP;
+            if (scale) {
+                float n = (float)g_iscale;
+                for (UINT i = 0; i < verts; ++i) { float* v = (float*)(buf + i * stride); v[0] = (v[0] + 0.5f) * n - 0.5f; v[1] = (v[1] + 0.5f) * n - 0.5f; }
+                rhw_check_clamp(dev, buf, verts, stride, fvf, &clamp_u, &clamp_v, &orig_au, &orig_av);
             }
+            int restore_tf = 0;
+            DWORD factor = 0xFFFFFFFF;
+            if (fade != 256) {
+                DWORD dst = D3DBLEND_INVSRCALPHA; dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
+                if (fvf & D3DFVF_DIFFUSE) dim_fade_vertices(buf, verts, stride, fvf, fade, dst == D3DBLEND_ONE);
+                else {   /* no colour in the vertices: it comes from TEXTUREFACTOR, as for the vertex-buffer sprites */
+                    dev->lpVtbl->GetRenderState(dev, D3DRS_TEXTUREFACTOR, &factor);
+                    dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, dim_fade_factor(factor, fade, dst == D3DBLEND_ONE));
+                    restore_tf = 1;
+                }
+            }
+            if (clamp_u) dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+            if (clamp_v) dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+            HRESULT hr = orig_DrawPrimitiveUP(dev, type, prims, buf, stride);
+            if (clamp_u) dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, orig_au);
+            if (clamp_v) dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, orig_av);
+            if (restore_tf) dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, factor);
+            return hr;
+        } else if (fade != 256) {
+            DWORD factor = 0xFFFFFFFF, dst = D3DBLEND_INVSRCALPHA;
+            dev->lpVtbl->GetRenderState(dev, D3DRS_TEXTUREFACTOR, &factor);
+            dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
+            dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, dim_fade_factor(factor, fade, dst == D3DBLEND_ONE));
+            HRESULT hr = orig_DrawPrimitiveUP(dev, type, prims, data, stride);
+            dev->lpVtbl->SetRenderState(dev, D3DRS_TEXTUREFACTOR, factor);
+            return hr;
         }
-        return orig_DrawPrimitiveUP(dev, type, prims, buf, stride);
     }
     return orig_DrawPrimitiveUP(dev, type, prims, data, stride);
 }
@@ -264,21 +338,36 @@ static HRESULT __stdcall hook_SetTexture(IDirect3DDevice9* dev, DWORD stage, IDi
 }
 typedef ULONG (__stdcall *TexReleaseFn)(IDirect3DTexture9*);
 typedef HRESULT (__stdcall *TexLockRectFn)(IDirect3DTexture9*, UINT, D3DLOCKED_RECT*, const RECT*, DWORD);
-static TexReleaseFn orig_TexRelease; static TexLockRectFn orig_TexLockRect;
+enum { TEX_VT_MAX = 8 };
+static struct { void** vt; TexReleaseFn orig_release; TexLockRectFn orig_lock; } g_tex_vts[TEX_VT_MAX];
+static int g_tex_vt_count;
 static void tex_released(IDirect3DTexture9* t); static void tex_dirty_texture(IDirect3DTexture9* t); static void tex_dirty_surface(IDirect3DSurface9* s);
+static int tex_vt_find(void** vt) {
+    for (int i = 0; i < g_tex_vt_count; ++i) if (g_tex_vts[i].vt == vt) return i;
+    return -1;
+}
 static ULONG __stdcall hook_TexRelease(IDirect3DTexture9* t) {
-    ULONG n = orig_TexRelease(t);
+    int idx = tex_vt_find(*(void***)t);
+    TexReleaseFn orig = idx >= 0 ? g_tex_vts[idx].orig_release : (g_tex_vt_count ? g_tex_vts[0].orig_release : NULL);
+    ULONG n = orig ? orig(t) : 0;
     if (n == 0) tex_released(t);
     return n;
 }
 static HRESULT __stdcall hook_TexLockRect(IDirect3DTexture9* t, UINT level, D3DLOCKED_RECT* lr, const RECT* r, DWORD flags) {
     if (!(flags & D3DLOCK_READONLY)) tex_dirty_texture(t);
-    return orig_TexLockRect(t, level, lr, r, flags);
+    int idx = tex_vt_find(*(void***)t);
+    TexLockRectFn orig = idx >= 0 ? g_tex_vts[idx].orig_lock : (g_tex_vt_count ? g_tex_vts[0].orig_lock : NULL);
+    return orig ? orig(t, level, lr, r, flags) : E_FAIL;
 }
 static void tex_hook_class(IDirect3DTexture9* t) {
     void** vt = *(void***)t;
-    patch_vtable(vt, 2, (void*)hook_TexRelease, (void**)&orig_TexRelease);
-    patch_vtable(vt, 19, (void*)hook_TexLockRect, (void**)&orig_TexLockRect);
+    if (tex_vt_find(vt) >= 0 || g_tex_vt_count >= TEX_VT_MAX) return;
+    int i = g_tex_vt_count++;
+    g_tex_vts[i].vt = vt;
+    g_tex_vts[i].orig_release = NULL;
+    g_tex_vts[i].orig_lock = NULL;
+    patch_vtable(vt, 2, (void*)hook_TexRelease, (void**)&g_tex_vts[i].orig_release);
+    patch_vtable(vt, 19, (void*)hook_TexLockRect, (void**)&g_tex_vts[i].orig_lock);
 }
 typedef HRESULT (__stdcall *D3DXLoadSurfaceFromMemoryFn)(IDirect3DSurface9*, const PALETTEENTRY*, const RECT*, LPCVOID, D3DFORMAT, UINT, const PALETTEENTRY*, const RECT*, DWORD, D3DCOLOR);
 typedef HRESULT (__stdcall *D3DXLoadSurfaceFromFileInMemoryFn)(IDirect3DSurface9*, const PALETTEENTRY*, const RECT*, LPCVOID, UINT, const RECT*, DWORD, D3DCOLOR, void*);
@@ -292,18 +381,122 @@ static HRESULT __stdcall hook_D3DXLoadSurfaceFromFileInMemory(IDirect3DSurface9*
     return orig_D3DXLoadSurfaceFromFileInMemory(dst, dp, dr, mem, size, sr, filter, key, info);
 }
 /* The engine's screen capture (pause backdrop, spell backgrounds) copies a 640x480-coordinate
-   rectangle of the back buffer into one of its textures with D3DX. The back buffer is ours and
-   N times larger, so the source rectangle is scaled; D3DX then filters it down to the
-   destination the game asked for. */
+   rectangle of the back buffer into one of its textures with D3DX or (on D3D8 via d3d8to9)
+   StretchRect. The back buffer is ours and N times larger, so source/destination rects are
+   adjusted and NONE filters are promoted to LINEAR when scaling between N*native and 1x. */
 typedef HRESULT (__stdcall *D3DXLoadSurfaceFromSurfaceFn)(IDirect3DSurface9*, const PALETTEENTRY*, const RECT*, IDirect3DSurface9*, const PALETTEENTRY*, const RECT*, DWORD, D3DCOLOR);
+typedef HRESULT (__stdcall *StretchRectFn)(IDirect3DDevice9*, IDirect3DSurface9*, const RECT*, IDirect3DSurface9*, const RECT*, D3DTEXTUREFILTERTYPE);
 static D3DXLoadSurfaceFromSurfaceFn orig_D3DXLoadSurfaceFromSurface;
-static HRESULT __stdcall hook_D3DXLoadSurfaceFromSurface(IDirect3DSurface9* dst, const PALETTEENTRY* dp, const RECT* dr, IDirect3DSurface9* src, const PALETTEENTRY* sp, const RECT* sr, DWORD filter, D3DCOLOR key) {
-    tex_dirty_surface(dst);
-    if (g_iscale > 1 && sr && src == g_src_surf) {
-        RECT r = { sr->left * g_iscale, sr->top * g_iscale, sr->right * g_iscale, sr->bottom * g_iscale };
-        return orig_D3DXLoadSurfaceFromSurface(dst, dp, dr, src, sp, &r, filter, key);
+static D3DXLoadSurfaceFromSurfaceFn g_bridge_d3dx_load;
+static StretchRectFn orig_StretchRect;
+
+static int scale_surface_copy_rects(IDirect3DSurface9* src, const RECT* sr, RECT* sr_out, const RECT** sr_use,
+                                    IDirect3DSurface9* dst, const RECT* dr, RECT* dr_out, const RECT** dr_use) {
+    *sr_use = sr;
+    *dr_use = dr;
+    if (g_iscale <= 1 || !g_src_surf || src == dst) return 0;
+    if (src == g_src_surf) {
+        if (sr) {
+            if (sr->right <= g_game_w && sr->bottom <= g_game_h) {
+                sr_out->left   = sr->left   * g_iscale;
+                sr_out->top    = sr->top    * g_iscale;
+                sr_out->right  = sr->right  * g_iscale;
+                sr_out->bottom = sr->bottom * g_iscale;
+                *sr_use = sr_out;
+                return 1;
+            }
+            /* d3d8to9 CopyRects(pSourceRectsArray == NULL) sets SourceRect to SourceDesc
+               (g_native_w x g_native_h) and copies that inflated extent into DestinationRect,
+               exceeding the 1x destination surface. Shrink DestinationRect back to 1x. */
+            if (dr && sr->left == 0 && sr->top == 0 && sr->right == g_native_w && sr->bottom == g_native_h) {
+                D3DSURFACE_DESC dd;
+                if (dst && SUCCEEDED(dst->lpVtbl->GetDesc(dst, &dd)) &&
+                    (dr->right > (LONG)dd.Width || dr->bottom > (LONG)dd.Height)) {
+                    dr_out->left   = dr->left;
+                    dr_out->top    = dr->top;
+                    dr_out->right  = dr->left + g_game_w;
+                    dr_out->bottom = dr->top  + g_game_h;
+                    if (dr_out->right  > (LONG)dd.Width)  dr_out->right  = (LONG)dd.Width;
+                    if (dr_out->bottom > (LONG)dd.Height) dr_out->bottom = (LONG)dd.Height;
+                    *dr_use = dr_out;
+                    return 1;
+                }
+            }
+        } else {
+            D3DSURFACE_DESC dd;
+            if (dst && SUCCEEDED(dst->lpVtbl->GetDesc(dst, &dd))) {
+                if (dr && (dr->right > (LONG)dd.Width || dr->bottom > (LONG)dd.Height)) {
+                    dr_out->left   = dr->left;
+                    dr_out->top    = dr->top;
+                    dr_out->right  = dr->left + g_game_w;
+                    dr_out->bottom = dr->top  + g_game_h;
+                    if (dr_out->right  > (LONG)dd.Width)  dr_out->right  = (LONG)dd.Width;
+                    if (dr_out->bottom > (LONG)dd.Height) dr_out->bottom = (LONG)dd.Height;
+                    *dr_use = dr_out;
+                    return 1;
+                }
+                if ((int)dd.Width != g_native_w || (int)dd.Height != g_native_h) return 1;
+            }
+        }
+    } else if (dst == g_src_surf) {
+        if (dr) {
+            if (dr->right <= g_game_w && dr->bottom <= g_game_h) {
+                dr_out->left   = dr->left   * g_iscale;
+                dr_out->top    = dr->top    * g_iscale;
+                dr_out->right  = dr->right  * g_iscale;
+                dr_out->bottom = dr->bottom * g_iscale;
+                *dr_use = dr_out;
+                return 1;
+            }
+        } else {
+            D3DSURFACE_DESC sd;
+            if (src && SUCCEEDED(src->lpVtbl->GetDesc(src, &sd)) &&
+                ((int)sd.Width != g_native_w || (int)sd.Height != g_native_h))
+                return 1;
+        }
     }
-    return orig_D3DXLoadSurfaceFromSurface(dst, dp, dr, src, sp, sr, filter, key);
+    return 0;
+}
+
+static HRESULT d3dx_load_surface_impl(D3DXLoadSurfaceFromSurfaceFn fn, IDirect3DSurface9* dst, const PALETTEENTRY* dp, const RECT* dr,
+                                      IDirect3DSurface9* src, const PALETTEENTRY* sp, const RECT* sr, DWORD filter, D3DCOLOR key) {
+    if (!fn) return E_FAIL;
+    tex_dirty_surface(dst);
+    RECT sr_adj, dr_adj;
+    const RECT *sr_use = sr, *dr_use = dr;
+    if (scale_surface_copy_rects(src, sr, &sr_adj, &sr_use, dst, dr, &dr_adj, &dr_use)) {
+        /* D3DX_FILTER_NONE == 1; D3DX_FILTER_LINEAR == 3. Promote NONE when resampling N*native <-> 1x. */
+        if ((filter & 0xFFFFu) == 1u) filter = (filter & ~0xFFFFu) | 3u;
+    }
+    return fn(dst, dp, dr_use, src, sp, sr_use, filter, key);
+}
+
+static HRESULT __stdcall hook_D3DXLoadSurfaceFromSurface(IDirect3DSurface9* dst, const PALETTEENTRY* dp, const RECT* dr, IDirect3DSurface9* src, const PALETTEENTRY* sp, const RECT* sr, DWORD filter, D3DCOLOR key) {
+    return d3dx_load_surface_impl(orig_D3DXLoadSurfaceFromSurface, dst, dp, dr, src, sp, sr, filter, key);
+}
+
+void WINAPI hfr_bridge_set_d3dx_load(D3DXLoadSurfaceFromSurfaceFn fn) { g_bridge_d3dx_load = fn; }
+
+HRESULT WINAPI hfr_bridge_d3dx_load_surface(IDirect3DSurface9* dst, const PALETTEENTRY* dp, const RECT* dr,
+                                            IDirect3DSurface9* src, const PALETTEENTRY* sp, const RECT* sr,
+                                            DWORD filter, D3DCOLOR key) {
+    return d3dx_load_surface_impl(g_bridge_d3dx_load, dst, dp, dr, src, sp, sr, filter, key);
+}
+
+static HRESULT __stdcall hook_StretchRect(IDirect3DDevice9* dev, IDirect3DSurface9* src, const RECT* sr, IDirect3DSurface9* dst, const RECT* dr, D3DTEXTUREFILTERTYPE filter) {
+    tex_dirty_surface(dst);
+    RECT sr_adj, dr_adj;
+    const RECT *sr_use = sr, *dr_use = dr;
+    if (scale_surface_copy_rects(src, sr, &sr_adj, &sr_use, dst, dr, &dr_adj, &dr_use)) {
+        if (filter == D3DTEXF_NONE) filter = D3DTEXF_LINEAR;
+    }
+    HRESULT hr = orig_StretchRect(dev, src, sr_use, dst, dr_use, filter);
+    if (FAILED(hr) && (src == g_src_surf || !g_src_surf) && g_bridge_d3dx_load) {
+        /* Under 9Ex, unmanaged D3D8 textures become D3DPOOL_DEFAULT|D3DUSAGE_DYNAMIC, which
+           StretchRect may refuse as a destination. Fall back to D3DXLoadSurfaceFromSurface. */
+        hr = g_bridge_d3dx_load(dst, NULL, dr_use, src, NULL, sr_use, filter == D3DTEXF_POINT ? 2u : 3u, 0);
+    }
+    return hr;
 }
 /* The game resets the device to change mode or window size. Both are ours now, and an
    actual reset would destroy every texture it owns (see scaler_set_output), so when we are
@@ -312,9 +505,14 @@ static HRESULT __stdcall hook_D3DXLoadSurfaceFromSurface(IDirect3DSurface9* dst,
    WM_SIZE, which rebuilds our chain. */
 static HRESULT __stdcall hook_Reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
     apply_pp(pp);
-    if (g_own_present) {
+    /* Only swallow Reset when the device is actually healthy; a real D3DERR_DEVICELOST on
+       non-Ex D3D9 must proceed through Reset or the device stays lost forever. */
+    if (g_own_present && (g_using_ex || dev->lpVtbl->TestCooperativeLevel(dev) == D3D_OK)) {
         HWND hwnd = device_window(pp);
         int cw, ch; client_size(hwnd, &cw, &ch);
+        int gw = pp ? (int)pp->BackBufferWidth : 0, gh = pp ? (int)pp->BackBufferHeight : 0;
+        if (gw > 0 && gh > 0 && (gw != g_game_w || gh != g_game_h))
+            scaler_resize_source(dev, gw, gh);
         LOG("Reset answered without resetting the device (client %dx%d)", cw, ch);
         if (cw > 0 && ch > 0 && (cw != g_out_w || ch != g_out_h)) scaler_set_output(dev, hwnd, cw, ch);
         return D3D_OK;
@@ -343,6 +541,8 @@ static HRESULT __stdcall hook_Reset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS
             bb->lpVtbl->Release(bb);
         }
         scaler_create(dev, &keep, device_window(pp));
+        dim_init(dev);
+        texscale_init(dev);
     }
     return hr;
 }
@@ -362,7 +562,11 @@ static HRESULT __stdcall hook_CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
         IDirect3D9Ex* ex = (IDirect3D9Ex*)d3d; D3DDISPLAYMODEEX m; fill_mode_ex(&use, &m);
         hr = ex->lpVtbl->CreateDeviceEx(ex, adapter, type, hwnd, flags, &use, use.Windowed ? NULL : &m, (IDirect3DDevice9Ex**)out);
         LOG("CreateDeviceEx %ux%u -> 0x%08lx (behaviour flags 0x%lx, pp flags 0x%lx, format %d, depth %d/%d, multisample %d, window %p, device window %p)", use.BackBufferWidth, use.BackBufferHeight, (long)hr, (unsigned long)flags, (unsigned long)use.Flags, (int)use.BackBufferFormat, (int)use.EnableAutoDepthStencil, (int)use.AutoDepthStencilFormat, (int)use.MultiSampleType, (void*)hwnd, (void*)use.hDeviceWindow);
-        if (FAILED(hr)) { hr = orig_CreateDevice(d3d, adapter, type, hwnd, flags, &use, out); LOG("fallback CreateDevice on the 9Ex object -> 0x%08lx", (long)hr); }
+        if (FAILED(hr)) {
+            if (use.SwapEffect == D3DSWAPEFFECT_FLIPEX) use.SwapEffect = D3DSWAPEFFECT_DISCARD;
+            hr = orig_CreateDevice(d3d, adapter, type, hwnd, flags, &use, out);
+            LOG("fallback CreateDevice on the 9Ex object -> 0x%08lx", (long)hr);
+        }
         if (SUCCEEDED(hr) && out && *out) {
             static const GUID iid_dev9ex = { 0xb18b10ce, 0x2649, 0x405a, { 0x87, 0x0f, 0x95, 0xf7, 0x77, 0xd4, 0x31, 0x3a } };
             void* q = NULL;
@@ -384,7 +588,13 @@ static HRESULT __stdcall hook_CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
            see external_overlay. Nothing else here needs EndScene. */
         if (g_using_ex || cfg.texture_scale > 1)
             patch_vtable(vt, 23, (void*)hook_CreateTexture, (void**)&orig_CreateTexture);
-        if (cfg.texture_scale > 1) patch_vtable(vt, 65, (void*)hook_SetTexture, (void**)&orig_SetTexture);
+        if (cfg.texture_scale > 1) {
+            patch_vtable(vt, 65, (void*)hook_SetTexture, (void**)&orig_SetTexture);
+            patch_vtable(vt, 41, (void*)hook_BeginScene, (void**)&orig_BeginScene);
+            patch_vtable(vt, 42, (void*)hook_EndScene, (void**)&orig_EndScene);
+        }
+        if (g_iscale > 1 || cfg.texture_scale > 1 || (g_game && g_game->d3d8 && g_using_ex))
+            patch_vtable(vt, 34, (void*)hook_StretchRect, (void**)&orig_StretchRect);
         if (g_using_ex) {
             patch_vtable(vt, 26, (void*)hook_CreateVertexBuffer, (void**)&orig_CreateVertexBuffer);
             patch_vtable(vt, 27, (void*)hook_CreateIndexBuffer, (void**)&orig_CreateIndexBuffer);
@@ -417,7 +627,8 @@ static HRESULT __stdcall hook_CreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEV
         }
         if (g_external) patch_vtable(vt, 42, (void*)hook_EndScene, (void**)&orig_EndScene);
         scaler_create(dev, &use, g_device_window);
-        if (!hfr_menu_init(dev, g_device_window)) LOG("menu: unavailable");
+        IDirect3DDevice9* menu_dev = (g_external && g_ext_dev) ? g_ext_dev : dev;
+        if (!hfr_menu_init(menu_dev, g_device_window)) LOG("menu: unavailable");
         else LOG("menu: ready (open with virtual key 0x%02x)", cfg.menu_key);
         after_device(dev);
         /* D3D8 games can create an initially hidden HWND and rely on exclusive
@@ -461,8 +672,35 @@ static void enter_external_renderer(const char* why) {
     LOG("        upscaling, window sizing and borderless fullscreen -- that renderer is");
     LOG("        doing its own version of those, in its own coordinate system");
 }
+static int path_in_dir(const char* path, const char* dir) {
+    size_t n = strlen(dir);
+    if (!n) return 0;
+    if (dir[n - 1] == '\\' || dir[n - 1] == '/') return _strnicmp(path, dir, n) == 0;
+    return _strnicmp(path, dir, n) == 0 && (path[n] == '\\' || path[n] == '/');
+}
 static void detect_d3d9_wrapper(void) {
     if (cfg.external_renderer > 0) { enter_external_renderer("external_renderer=1"); return; }
+    char module[MAX_PATH] = "", system[MAX_PATH] = "", wow64[MAX_PATH] = "";
+    HMODULE m = GetModuleHandleA("d3d9.dll");
+    int is_wrapper = 0;
+    if (m && GetModuleFileNameA(m, module, MAX_PATH)) {
+        int in_sys = GetSystemDirectoryA(system, MAX_PATH) && path_in_dir(module, system);
+        int in_wow = GetSystemWow64DirectoryA(wow64, MAX_PATH) && path_in_dir(module, wow64);
+        is_wrapper = !in_sys && !in_wow;
+    }
+    if (is_wrapper) {
+        snprintf(g_wrapper_path, sizeof g_wrapper_path, "%s", module);
+        typedef uint32_t (*ThrotatorVersionFn)(char*, uint32_t);
+        ThrotatorVersionFn version = (ThrotatorVersionFn)GetProcAddress(m, "THRotator_GetVersionString");
+        if (version && cfg.external_renderer != 0) {
+            char v[64] = "";
+            if (version(v, (uint32_t)sizeof v) == 0 || !v[0]) snprintf(v, sizeof v, "version unknown");
+            char why[MAX_PATH + 96];
+            snprintf(why, sizeof why, "THRotator %s", v);
+            enter_external_renderer(why);
+            return;
+        }
+    }
     if (cfg.flipex) {                               /* flip model exists only on the device's own chain */
         g_want_own_present = 0;
         LOG("presentation through the game's own chain in flip model (flipex)");
@@ -474,36 +712,13 @@ static void detect_d3d9_wrapper(void) {
         if (!g_want_own_present) cfg.d3d9ex = 0;
         return;
     }
-    char module[MAX_PATH] = "", system[MAX_PATH] = "";
-    HMODULE m = GetModuleHandleA("d3d9.dll");
-    if (!m || !GetModuleFileNameA(m, module, MAX_PATH) || !GetSystemDirectoryA(system, MAX_PATH)) return;
-    size_t n = strlen(system);
-    if (n && _strnicmp(module, system, n) == 0) return;      /* the real one */
-    snprintf(g_wrapper_path, sizeof g_wrapper_path, "%s", module);
-    /* A d3d9.dll of someone else's is not one kind of thing. Some of them only change how
-       the finished image reaches the window, and this patch can still compose it; a rotation
-       wrapper redirects the game's render target and composes the image itself, which is the
-       same job this patch does, on the same surface. There is no way to tell which from the
-       file, and guessing wrong either way is worse than the default: assume the renderer is
-       doing the more thorough thing, because a patch that quietly fights it produces a
-       picture nobody can explain. external_renderer=0 says otherwise. */
-    /* THRotator publishes a function for exactly this question. Using it rather than the
-       file name means no guessing, and the version it returns is worth having in the log. */
-    typedef uint32_t (*ThrotatorVersionFn)(char*, uint32_t);
-    ThrotatorVersionFn version = (ThrotatorVersionFn)GetProcAddress(m, "THRotator_GetVersionString");
-    if (version && cfg.external_renderer != 0) {
-        char v[64] = "";
-        if (version(v, (uint32_t)sizeof v) == 0 || !v[0]) snprintf(v, sizeof v, "version unknown");
-        char why[MAX_PATH + 96];
-        snprintf(why, sizeof why, "THRotator %s", v);
-        enter_external_renderer(why);
-        return;
-    }
+    if (!is_wrapper) return;                        /* the real system d3d9.dll */
     g_want_own_present = 0;
     LOG("d3d9 wrapper in use (%s): presenting through the game's own chain", module);
     LOG("  the wrapper decides how the image reaches the window, so the scaling modes and");
     LOG("  borderless fullscreen cannot take effect. Filters and the menu still work.");
-    LOG("  external_renderer=0 was set, so this patch keeps composing the picture.");
+    if (cfg.external_renderer == 0)
+        LOG("  external_renderer=0 was set, so this patch keeps composing the picture.");
     if (cfg.d3d9ex) {
         cfg.d3d9ex = 0;
         LOG("Direct3D 9Ex disabled: resizing needs Reset, and a reset with 9Ex would lose every game texture");
@@ -511,6 +726,7 @@ static void detect_d3d9_wrapper(void) {
 }
 static IDirect3D9* __stdcall hook_Direct3DCreate9(UINT sdk) {
     IDirect3D9* d3d = NULL;
+    g_using_ex = 0;
     detect_d3d9_wrapper();
     if (cfg.d3d9ex) {
         HMODULE m = GetModuleHandleA("d3d9.dll");

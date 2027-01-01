@@ -62,22 +62,32 @@
  {
   "address": "0x45876a",
   "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "description": "pause menu opens (SPEED_PAUSE_SET)"
  },
  {
   "address": "0x4589d2",
-  "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f"
  },
  {
   "address": "0x458ba9",
-  "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f"
  },
  {
   "address": "0x458df9",
-  "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "bytes": "c7 05 f0 cb 4c 00 00 00 80 3f"
+ },
+ {
+  "address": "0x45a0e2",
+  "bytes": "f3 0f 11 05 f0 cb 4c 00",
+  "description": "pause menu resumes (SPEED_PAUSE_RESTORE)"
+ },
+ {
+  "address": "0x45a186",
+  "bytes": "f3 0f 11 05 f0 cb 4c 00"
+ },
+ {
+  "address": "0x45a3ee",
+  "bytes": "f3 0f 11 05 f0 cb 4c 00"
  },
  {
   "address": "0x4785b9",
@@ -90,6 +100,72 @@
   "description": "the script instruction that sets the speed: its call to the setter 0x43a200"
  },
  {
+  "address": "0x47de49",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x47de57",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x47de65",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x47de73",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x406846",
+  "bytes": "83 f9 07 75 4c",
+  "description": "Interp3::step modes 7 & 0x11"
+ },
+ {
+  "address": "0x41f72f",
+  "bytes": "83 f9 07 75 16",
+  "description": "Interp1::step modes 7 & 0x11"
+ },
+ {
+  "address": "0x40979c",
+  "bytes": "f3 0f 2c c0 f3 0f 11 41 08",
+  "description": "Timer::dec scaled path"
+ },
+ {
+  "address": "0x4244fa",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 2c 0c 00 00",
+  "description": "Bullet ex_wait countdown"
+ },
+ {
+  "address": "0x42457f",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 6c 0e 00 00",
+  "description": "Bullet ex_freeze countdown"
+ },
+ {
+  "address": "0x424a5a",
+  "bytes": "f3 0f 10 15 f0 cb 4c 00",
+  "description": "Bullet::cancel spark speed load"
+ },
+ {
+  "address": "0x428581",
+  "bytes": "f3 0f 10 9e dc 0c 00 00",
+  "description": "Bullet homing lerp alpha"
+ },
+ {
+  "address": "0x428799",
+  "bytes": "f3 0f 7e 86 38 06 00 00",
+  "description": "Bullet ex_moveto frame-0 start_pos"
+ },
+ {
+  "address": "0x428828",
+  "bytes": "f3 0f 10 9e 44 06 00 00",
+  "description": "Bullet ex_moveto vel /= g_factor"
+ },
+ {
+  "address": "0x4289e9",
+  "bytes": "f3 0f 2c c0 f3 0f 11 83 dc 0d 00 00",
+  "description": "Bullet ex_offscreen countdown"
+ },
+ {
   "address": "0x424851",
   "bytes": "8b 46 24 85 c0 74 04 48 89 46 24 8b 86 70 06 00 00 85 c0 7e 07 48 89 86 70 06 00 00",
   "description": "the wait counter and the collision countdown"
@@ -98,6 +174,61 @@
   "address": "0x424007",
   "bytes": "83 be cc 04 00 00 00 0f 84 03 06 00 00",
   "description": "the state 2 -> 1 promotion"
+ },
+ {
+  "address": "0x44877a",
+  "bytes": "8d 48 02 33 c8 83 e1 06 33 c8 8b c1 89 4e 0c",
+  "description": "LaserManager deferred delete bitfield"
+ },
+ {
+  "address": "0x44a643",
+  "bytes": "f3 0f 2c c0 f3 0f 11 83 f4 01 00 00",
+  "description": "LaserLine ex_wait countdown"
+ },
+ {
+  "address": "0x44cc32",
+  "bytes": "f3 0f 10 05 f0 cb 4c 00",
+  "description": "LaserInfinite offset speed load"
+ },
+ {
+  "address": "0x44f5b9",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 f4 01 00 00",
+  "description": "LaserCurve ex_wait countdown"
+ },
+ {
+  "address": "0x44f86a",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 5c 07 00 00",
+  "description": "LaserCurve offscreen countdown"
+ },
+ {
+  "address": "0x44a655",
+  "bytes": "8b 83 7c 07 00 00 85 c0",
+  "description": "LaserLine: ex-wait [ebx+0x77c]--"
+ },
+ {
+  "address": "0x44cb21",
+  "bytes": "8b 83 7c 07 00 00 85 c0",
+  "description": "LaserBeam: ex-wait [ebx+0x77c]--"
+ },
+ {
+  "address": "0x44f5cb",
+  "bytes": "8b 86 7c 07 00 00 85 c0",
+  "description": "LaserCurve: ex-wait [esi+0x77c]--"
+ },
+ {
+  "address": "0x44aab5",
+  "bytes": "8b 46 30 b9 03 00 00 00 99",
+  "description": "LaserLine::check_hit graze % 3"
+ },
+ {
+  "address": "0x44cf6f",
+  "bytes": "8b 46 30 b9 03 00 00 00 99",
+  "description": "LaserBeam::check_hit graze % 3"
+ },
+ {
+  "address": "0x44fab3",
+  "bytes": "8b 46 30 b9 03 00 00 00 99",
+  "description": "LaserCurve::check_hit graze % 3"
  },
  {
   "address": "0x445af3",
@@ -115,9 +246,34 @@
   "description": "the graze slow-down's recovery"
  },
  {
+  "address": "0x44611b",
+  "bytes": "f3 0f 58 05 f0 90 4b 00",
+  "description": "item magnet pull +0.2f"
+ },
+ {
   "address": "0x45bec3",
   "bytes": "ff 24 85 8c ca 45 00",
   "description": "the state dispatch"
+ },
+ {
+  "address": "0x45c0d1",
+  "bytes": "a1 98 f2 4c 00 8b 70 1c",
+  "description": "ability card per-frame hook walk in alive state"
+ },
+ {
+  "address": "0x45b1a5",
+  "bytes": "83 bf a4 77 04 00 00",
+  "description": "Yukari gap warp guard"
+ },
+ {
+  "address": "0x45b1e2",
+  "bytes": "8b 14 85 c0 35 4b 00",
+  "description": "Yukari gap timer rate lookup"
+ },
+ {
+  "address": "0x45b6b6",
+  "bytes": "f3 0f 59 0d f0 cb 4c 00",
+  "description": "Yukari gap frame-8 dx multiply"
  },
  {
   "address": "0x45b6f7",
@@ -138,6 +294,26 @@
   "address": "0x45c63a",
   "bytes": "8b 87 38 06 00 00 3b 87 34 06 00 00 74 2c",
   "description": "the invincibility blink's timer guard"
+ },
+ {
+  "address": "0x45c702",
+  "bytes": "c7 87 ec 77 04 00 00 00 80 3f",
+  "description": "speed_mod = 1.0f reset"
+ },
+ {
+  "address": "0x45c7d2",
+  "bytes": "8b 14 85 c0 35 4b 00",
+  "description": "life-state timer rate lookup"
+ },
+ {
+  "address": "0x45c140",
+  "bytes": "83 f8 03 0f 85 28 01 00 00",
+  "description": "state 2 frame-3 death drops"
+ },
+ {
+  "address": "0x45c29f",
+  "bytes": "e8 ec 96 fa ff",
+  "description": "state 2 lives < 0 Timer::tick call"
  },
  {
   "address": "0x45bd2f",
@@ -185,14 +361,14 @@
   "description": "the fire routine's muzzle motion step: call with the logical speed"
  },
  {
-  "address": "0x45f144",
-  "bytes": "3b 81 34 06 00 00 75 07",
-  "description": "shots against enemies: the state-timer guard"
+  "address": "0x45c921",
+  "bytes": "81 e1 ff fd ff ff",
+  "description": "preserve shooting bit 0x200 across minor ticks"
  },
  {
-  "address": "0x452c10",
-  "bytes": "8b 14 85 c0 35 4b 00",
-  "description": "timer_rewind's rate lookup"
+  "address": "0x45c97c",
+  "bytes": "e8 7f 20 00 00",
+  "description": "Player::fire_bullets unique caller"
  },
  {
   "address": "0x45f068",

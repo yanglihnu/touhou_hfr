@@ -16,6 +16,49 @@ static int th08_projectile_vm(const uint8_t* vm);
 static uint64_t th08_tick;
 static int th08_major, th08_guard_failed;
 static unsigned th08_quads, th08_smoothed;
+/* Per-frame exact dyadic partition aligned to timing.c's g_major boundaries.
+ * Unlike TH10-20 (whose float timers accumulate straddling steps across frame boundaries),
+ * TH08 gates bullet behaviours, items and player state on g_major and relies on every frame's
+ * sub-steps summing to exactly 1.0 (256/256) so velocities, spawn-to-live remainders and
+ * end-of-frame bounds checks stay exact at non-60-multiple rates (144/160/165 Hz). At integer
+ * multiples of 60 Hz (120/180/240/360) this matches timing.c's g_dt bit-for-bit. */
+static unsigned th08_frame_ticks = 1, th08_frame_idx = 0;
+static unsigned th08_slice_u = UNITS_PER_FRAME, th08_frame_elapsed_u = UNITS_PER_FRAME;
+static unsigned th08_count_frame_ticks(void) {
+    if (!cfg.substep || g_logic_rate <= 60) return 1;
+    unsigned acc = g_units_acc, total = g_units_total, frame = g_prev_frame, n = 1;
+    while (n < 32) {
+        if (total / UNITS_PER_FRAME != frame) break;
+        acc += 60u * UNITS_PER_FRAME;
+        unsigned u = acc / (unsigned)g_logic_rate;
+        acc -= u * (unsigned)g_logic_rate;
+        total += u;
+        if (total >= 60u * UNITS_PER_FRAME) total -= 60u * UNITS_PER_FRAME;
+        ++n;
+    }
+    return n;
+}
+static void th08_frame_step_update(void) {
+    unsigned n = th08_frame_ticks ? th08_frame_ticks : 1;
+    unsigned j = th08_frame_idx < n ? th08_frame_idx : n - 1;
+    unsigned prev_u = (UNITS_PER_FRAME * j) / n;
+    unsigned next_u = (UNITS_PER_FRAME * (j + 1)) / n;
+    th08_slice_u = next_u - prev_u;
+    th08_frame_elapsed_u = next_u;
+}
+static void th08_frame_begin(void) {
+    th08_frame_ticks = th08_count_frame_ticks();
+    th08_frame_idx = 0;
+    th08_frame_step_update();
+}
+static float th08_slice_dt(void) {
+    if (!cfg.substep || g_logic_rate <= 60) return 1.0f;
+    return (float)th08_slice_u / (float)UNITS_PER_FRAME;
+}
+static int th08_is_last_tick(void) {
+    if (!cfg.substep || g_logic_rate <= 60) return 1;
+    return th08_frame_idx + 1 >= th08_frame_ticks;
+}
 /* One history per sprite VM: the quad it drew on the last two frame ticks. */
 
 #define TH08_HISTORY_COUNT 8192
@@ -147,6 +190,7 @@ static void th08_stage_start(void) {
     th08_stage_pending = 0;
     replay_check();
     schedule_reset_here();
+    th08_frame_begin();
     int stage = TH08_STAGE, playing = th08_replay_playing();
     th08_stream_stage = stage >= 0 && stage < HFR_STAGES ? stage : -1;
     th08_stream_tick = 0;
@@ -177,6 +221,7 @@ static void th08_sched_resume(void) {
     g_units_acc = th08_sched.acc; g_units_total = th08_sched.total; g_prev_frame = th08_sched.prev; g_last_units = th08_sched.last;
     advance_tick();
     if (!g_major) { schedule_reset_here(); g_major = 1; }   /* cannot happen: the list is only ever cut on a frame tick */
+    th08_frame_begin();
     if (th08_resyncs++ < 8) LOG("TH08: the game resumed after a pause; sub-step sequence continued from its last frame");
 }
 /* The player's input on a tick between frames. Recording, it is a fresh poll through the
@@ -254,14 +299,41 @@ static void th08_camera_tick(void) {
     }
 }
 static int th08_camera_place(void) {
-    if (!cfg.enemy_interp || g_refresh <= 60 || th08_guard_failed || !th08_cam_valid || th08_cam_tick != th08_tick) return 0;
-    int predict = cfg.predict || th08_any_sub();
+    if (!cfg.enemy_interp || (g_refresh <= 60 && g_speed_pct >= 100) || th08_guard_failed || !th08_cam_valid || th08_cam_tick != th08_tick) return 0;
+    /* When sub-stepping is active, 60 Hz callbacks already ran at the boundary
+       tick (`current`), while sub-stepped systems advance from 0 -> 1 across the
+       frame: interpolating previous -> current keeps them phase-locked instead of
+       extrapolating +1 full frame ahead of sub-stepped player/bullets. */
+    int predict = !th08_any_sub() && cfg.predict;
     double alpha = predict && !th08_predict_on ? 0.0 : th08_phase;
     th08_camera_read(th08_cam_saved);
     if (memcmp(th08_cam_saved, th08_cam_cur, sizeof th08_cam_saved)) return 0;   /* something moved it since the tick */
     float at[TH08_CAM_N];
     for (int i = 0; i < TH08_CAM_N; ++i)
         at[i] = (predict ? th08_cam_cur[i] : th08_cam_prev[i]) + (th08_cam_cur[i] - th08_cam_prev[i]) * (float)alpha;
+    /* Re-derive the unit direction (+0x63b8 = at[12..14]) from look_dir (+0x63a0 = at[6..8])
+       as at 0x408600, and the orthogonal right vector (+0x63c4 = at[15..17] = normalize(cross(dir, up)))
+       as at 0x40b7b7 so culling and fog stay consistent while the camera turns. */
+    float* look = at + 6;
+    float* dir = at + 12;
+    float look_len = sqrtf(look[0] * look[0] + look[1] * look[1] + look[2] * look[2]);
+    if (look_len > 1e-6f) {
+        for (int i = 0; i < 3; ++i) dir[i] = look[i] / look_len;
+    } else {
+        float dlen = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        if (!(dlen > 1e-6f)) return 0;
+        for (int i = 0; i < 3; ++i) dir[i] /= dlen;
+    }
+    const float* up = at + 9;
+    float right[3] = {
+        dir[1] * up[2] - dir[2] * up[1],
+        dir[2] * up[0] - dir[0] * up[2],
+        dir[0] * up[1] - dir[1] * up[0],
+    };
+    float rlen = sqrtf(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+    if (rlen > 1e-6f) {
+        for (int i = 0; i < 3; ++i) at[15 + i] = right[i] / rlen;
+    }
     th08_camera_write(at);
     return 1;
 }
@@ -298,7 +370,7 @@ static void th08_camera_restore(void) { th08_camera_write(th08_cam_saved); }
  *
  * Collision and graze are tested on every tick, against where the player is. That is the
  * point, and it is why this is not replay-safe. */
-static float th08_vel_saved[0x600][3], th08_vel_scaled[0x600][3];
+static float th08_vel_saved[0x600][3], th08_vel_scaled[0x600][3], th08_spawn_vel[0x600][3];
 static uint8_t th08_vel_live[0x600];        /* the state word before the pass; 0 = free slot */
 static float th08_pass_f = 1.0f, th08_pass_m = 1.0f;
 uint8_t th08_bounds_now = 1;                /* the off-screen test runs on this tick: the frame's last, or every tick unsliced */
@@ -379,13 +451,14 @@ static int th08_test_lasttick(void) { static int v = -1; if (v < 0) v = GetEnvir
 static int th08_any_sub(void) { return th08_player_sub() || th08_projectiles_sub(); }
 static int th08_projectiles_pass(struct Th08Elem* e) {
     uint8_t* bullets = TH08_BULLETS;
-    const float f = g_dt, m = TH08_MULTIPLIER;
+    const float f = th08_slice_dt(), m = TH08_MULTIPLIER;
     th08_pass_f = f; th08_pass_m = m; th08_behaving = NULL;
     for (unsigned i = 0; i < 0x600; ++i) {
         uint8_t* b = bullets + i * 0x10b8; float* v = (float*)(b + 0xd50);
         th08_vel_live[i] = (uint8_t)*(const uint16_t*)(b + 0xdb8);
         if (!th08_vel_live[i]) continue;
         memcpy(th08_vel_saved[i], v, 12);
+        if (th08_vel_live[i] >= 2 && th08_vel_live[i] <= 4) memcpy(th08_spawn_vel[i], v, 12);
         v[0] *= f; v[1] *= f; v[2] *= f;
         memcpy(th08_vel_scaled[i], v, 12);
     }
@@ -394,8 +467,9 @@ static int th08_projectiles_pass(struct Th08Elem* e) {
        tick but the frame's last, which is when a whole-frame move would have been tested. With that the sliced
        projectiles have to reproduce the stock game's trace exactly; without it they are
        allowed to differ, and only by what testing more often finds. */
-    th08_test_hide = th08_never_now() || (th08_test_lasttick() && g_phase + g_dt < 0.9999);
-    th08_bounds_now = g_phase + g_dt > 0.9999;
+    int last_tick = th08_is_last_tick();
+    th08_test_hide = th08_never_now() || (th08_test_lasttick() && !last_tick);
+    th08_bounds_now = (uint8_t)last_tick;
     th08_unlock();
     int r = e->callback(e->arg);
     th08_lock();
@@ -409,12 +483,13 @@ static int th08_projectiles_pass(struct Th08Elem* e) {
         if (th08_vel_live[i] && !memcmp(v, th08_vel_scaled[i], 12)) memcpy(v, th08_vel_saved[i], 12);
         else { v[0] *= back; v[1] *= back; v[2] *= back; }
         unsigned was = th08_vel_live[i];
-        if (was >= 2 && was <= 4 && *(const uint16_t*)(b + 0xdb8) == 1 && f < 1.0f) {
-            /* went live on this tick, which is a frame tick: see above */
+        if (g_major && was >= 2 && was <= 4 && *(const uint16_t*)(b + 0xdb8) == 1 && f < 1.0f) {
+            /* went live on this frame tick: add the remaining (1 - f) of the spawn-state
+               move using the pre-behaviour velocity and hold the live timer back by rest. */
             static const float part[5] = {0, 0, 1.0f / 2.0f, 1.0f / 2.5f, 1.0f / 3.0f};
             float rest = 1.0f - f, k = part[was] * rest;
             float* pos = (float*)(b + 0xd44);
-            pos[0] += v[0] * k; pos[1] += v[1] * k; pos[2] += v[2] * k;
+            pos[0] += th08_spawn_vel[i][0] * k; pos[1] += th08_spawn_vel[i][1] * k; pos[2] += th08_spawn_vel[i][2] * k;
             float* sub = (float*)(b + 0xd8c + 4);          /* the bullet's timer: previous, sub-frame, current */
             if (*(const int*)(b + 0xd8c + 8) == 0 && *sub == 0.0f) *sub = -rest;
         }
@@ -444,7 +519,7 @@ restart:
                 /* the player: a 60 Hz callback whose movement alone is sliced (see above) */
                 th08_player_ran = 1;
                 int sub = th08_player_sub();
-                th08_move_factor = TH08_MULTIPLIER * (sub ? g_dt : 1.0f);
+                th08_move_factor = TH08_MULTIPLIER * (sub ? th08_slice_dt() : 1.0f);
                 if (!g_major) { if (sub) th08_player_minor(); count++; e = e->next; continue; }
                 th08_player_tick = th08_tick;
                 mode = MODE_FRAME;
@@ -584,12 +659,16 @@ static int th08_calc_pass(void) {
     th08_player_ran = 0;
     if (th08_test_never) th08_test_hide = th08_never_now();
     if (g_major) {
+        th08_frame_begin();
         th08_stop_elem = NULL; ++th08_tick;
         int in_stage = 0;
         if (cfg.debug && cfg.replay_trace)
             for (struct Th08Elem* e = TH08_CHAIN; e; e = e->next) if ((uintptr_t)e->callback == 0x44c390) in_stage = 1;
         /* a frame that did not run (a pause) is not a frame of the recording: no line */
         if (!in_stage || th08_player_tick + 1 == th08_tick) th08_trace(in_stage);
+    } else {
+        if (th08_frame_idx + 1 < th08_frame_ticks) ++th08_frame_idx;
+        th08_frame_step_update();
     }
     int r = th08_walk(TH08_CHAIN, 1);
     if (th08_player_ran) th08_sched_save();
@@ -631,8 +710,14 @@ static void th08_draw_seen(const struct Th08Elem* e) {
     seen[n++] = (uint32_t)(uintptr_t)e->callback;
     LOG("draw node: 0x%06x priority %d", (unsigned)(uintptr_t)e->callback, e->priority);
 }
+static double th08_alpha(void);
+static void th08_frame_lead(double alpha);
 static int __attribute__((fastcall, force_align_arg_pointer)) th08_draw(void* chain) {
     (void)chain;
+    /* Sample phase and attached-player lead AFTER th08_update has run on this slot,
+       so th08_player_major and player pos reflect the current tick. */
+    th08_phase = th08_alpha();
+    th08_frame_lead(th08_phase);
     if (cfg.debug) for (struct Th08Elem* e = TH08_CHAIN + 1; e; e = e->next) if (e->callback) th08_draw_seen(e);
     uint64_t before = th08_draw_guard();
     int r = th08_walk(TH08_CHAIN + 1, 0);
@@ -675,12 +760,13 @@ static int th08_playfield(uint32_t callback) {
     default: return 0;
     }
 }
-/* The player's own sprite, her four options, and the two effects that are pinned to her (the
-   focus ring and the hit-box marker): a VM is the first 0x2a4 bytes of each. */
+/* The player's own sprite (1), the two effects pinned directly to her (2: focus ring
+   and hitbox marker), and her four options (3: which move relative to her during focus/orbit
+   transitions). A VM is the first 0x2a4 bytes of each. */
 static int th08_player_vm(const uint8_t* vm) {
     const uint8_t* p = TH08_PLAYER;
     if (vm == p + 0x10) return 1;
-    if (vm >= p + 0x40c && vm < p + 0x40c + 4 * 0x2f4) return 2;
+    if (vm >= p + 0x40c && vm < p + 0x40c + 4 * 0x2f4) return 3;
     if (vm == *(const uint8_t* const*)(p + 0xbe834) || vm == *(const uint8_t* const*)(p + 0xe2b24)) return 2;
     return 0;
 }
@@ -710,7 +796,7 @@ static int th08_projectile_vm(const uint8_t* vm) {
 static void th08_frame_lead(double alpha) {
     th08_lead_on = 0; th08_predict_on = 0;
     memset(th08_lead_own, 0, sizeof th08_lead_own); memset(th08_lead_attached, 0, sizeof th08_lead_attached);
-    if (!cfg.enemy_interp || g_refresh <= 60 || th08_guard_failed) return;
+    if (!cfg.enemy_interp || (g_refresh <= 60 && g_speed_pct >= 100) || th08_guard_failed) return;
     int playing = th08_world_tick == th08_tick && th08_tick;
     if (th08_any_sub()) th08_predict_on = playing;
     if (th08_player_sub()) {
@@ -724,7 +810,7 @@ static void th08_frame_lead(double alpha) {
         }
         return;
     }
-    if (!cfg.predict && !th08_any_sub()) return;
+    if (th08_any_sub() || !cfg.predict) return;
     th08_predict_on = playing;
     if (!playing || th08_player_tick != th08_tick || !th08_player_movable()) return;
     unsigned in = th08_live_input();
@@ -776,6 +862,16 @@ static int th08_quad_pose(struct FixedQuadHistory* h, uintptr_t key, uintptr_t s
         th08_tick == h->tick + 1 && age >= h->age) th08_prediction_census(h, pos);
     return fixed_quad_pose(h, key, script, th08_tick, age, pos, alpha, predict, out);
 }
+static struct FixedQuadHistory* th08_quad_slot(uintptr_t key) {
+    unsigned first = (unsigned)((key >> 2) * 2654435761u) & (TH08_HISTORY_COUNT - 1);
+    struct FixedQuadHistory* free_slot = NULL;
+    for (unsigned i = 0; i < 16; ++i) {
+        struct FixedQuadHistory* candidate = &th08_history[(first + i) & (TH08_HISTORY_COUNT - 1)];
+        if (candidate->key == key) return candidate;
+        if (!free_slot && (!candidate->key || candidate->tick + 2 < th08_tick)) free_slot = candidate;
+    }
+    return free_slot;
+}
 /* DrawInner has already constructed and clipped the quad. Move only the temporary vertices
  * handed to the native batch copier, then restore them. No player, bullet, laser or animation
  * VM position is written by this hook. */
@@ -798,25 +894,45 @@ static int __attribute__((fastcall, force_align_arg_pointer)) th08_quad(void* ma
           faded = 1;
       } }
     int attached = th08_lead_on ? th08_player_vm(vm) : 0;
-    if (attached) {
+    if (attached == 3 && th08_history && cfg.enemy_interp && (g_refresh > 60 || g_speed_pct < 100) && !th08_guard_failed) {
+        /* Options follow the player AND animate relative to her during focus/orbit transitions.
+           Interpolate their player-relative quad, then place it around her rendered position. */
+        float rel[4][3], out[4][3];
+        for (unsigned c = 0; c < 4; ++c) {
+            rel[c][0] = saved[c][0] - th08_player_major[0];
+            rel[c][1] = saved[c][1] - th08_player_major[1];
+            rel[c][2] = saved[c][2];
+        }
+        int predict = !th08_any_sub() && cfg.predict;
+        double alpha = predict && !th08_predict_on ? 0.0 : th08_phase;
+        struct FixedQuadHistory* h = th08_quad_slot((uintptr_t)vm);
+        if (h && th08_quad_pose(h, (uintptr_t)vm, *(uint32_t*)(vm + 0x21c), *(int*)(vm + 0x40), rel, alpha, predict, out)) {
+            for (unsigned c = 0; c < 4; ++c) {
+                out[c][0] += th08_player_major[0] + th08_lead_attached[0];
+                out[c][1] += th08_player_major[1] + th08_lead_attached[1];
+                memcpy(vertices + c * 28, out[c], 12);
+            }
+        } else {
+            for (unsigned c = 0; c < 4; ++c) {
+                *(float*)(vertices + c * 28) += th08_lead_attached[0];
+                *(float*)(vertices + c * 28 + 4) += th08_lead_attached[1];
+            }
+        }
+        ++th08_smoothed;
+    } else if (attached) {
         const float* lead = attached == 1 ? th08_lead_own : th08_lead_attached;
         for (unsigned c = 0; c < 4; ++c) {
             *(float*)(vertices + c * 28) += lead[0];
             *(float*)(vertices + c * 28 + 4) += lead[1];
         }
         ++th08_smoothed;
-    } else if (th08_history && cfg.enemy_interp && g_refresh > 60 && !th08_guard_failed && !(th08_projectiles_sub() && th08_projectile_vm(vm))) {
+    } else if (th08_history && cfg.enemy_interp && (g_refresh > 60 || g_speed_pct < 100) && !th08_guard_failed && !(th08_projectiles_sub() && th08_projectile_vm(vm))) {
         int field = th08_playfield(th08_draw_callback);
-        int predict = field && (cfg.predict || th08_any_sub());
+        int predict = field && !th08_any_sub() && cfg.predict;
         /* a paused playfield has no next state to be carried towards */
         double alpha = predict && !th08_predict_on ? 0.0 : th08_phase;
         uintptr_t key = (uintptr_t)vm;
-        unsigned first = (unsigned)((key >> 2) * 2654435761u) & (TH08_HISTORY_COUNT - 1);
-        struct FixedQuadHistory* h = NULL;
-        for (unsigned i = 0; i < 16; ++i) {
-            struct FixedQuadHistory* candidate = &th08_history[(first + i) & (TH08_HISTORY_COUNT - 1)];
-            if (candidate->key == key || !candidate->key || candidate->tick + 2 < th08_tick) { h = candidate; break; }
-        }
+        struct FixedQuadHistory* h = th08_quad_slot(key);
         float out[4][3];
         if (h && th08_quad_pose(h, key, *(uint32_t*)(vm + 0x21c), *(int*)(vm + 0x40), saved, alpha, predict, out)) {
             for (unsigned c = 0; c < 4; ++c) memcpy(vertices + c * 28, out[c], 12);
@@ -829,12 +945,13 @@ static int __attribute__((fastcall, force_align_arg_pointer)) th08_quad(void* ma
     return r;
 }
 /* The fraction of the way from the previous 60 Hz state to the current one that this
-   presentation should show. With sub-stepping the scheduler's phase says where this tick sits
-   in its frame (the same lag enemy_interp gives TH10-13's enemies); without it logic runs on
-   a Bresenham share of the presentation slots and the remainder is the phase. */
+   presentation should show. With sub-stepping, th08_frame_elapsed_u / 256 is the exact
+   end-of-tick fraction that sub-stepped player and projectiles have just stepped through
+   the current frame; without it logic runs on a Bresenham share of presentation slots. */
 static double th08_alpha(void) {
-    double a = (cfg.substep && g_logic_rate != 60) ? g_phase + g_dt
-                                                   : schedule_fraction();
+    double a = (cfg.substep && g_logic_rate != 60)
+             ? (double)th08_frame_elapsed_u / (double)UNITS_PER_FRAME
+             : schedule_fraction();
     return a < 0 ? 0 : a > 1 ? 1 : a;
 }
 /* Supervisor::TakeSnapshot(path), called from GameWindow::Present while Home reads as newly
@@ -850,8 +967,6 @@ static void __attribute__((thiscall, force_align_arg_pointer)) th08_snapshot(voi
 static int __attribute__((fastcall)) th08_frame_original(void* window) {
     static unsigned entered;
     if (entered++ < 3) LOG("TH08 frame entry: context=%p native hwnd=%p attached=%p dev=%p minimized=%d",window,*(void**)window,g_wnd,g_dev,g_minimized);
-    th08_phase = th08_alpha();
-    th08_frame_lead(th08_phase);
     int r = th08_render_original(window);
     static double report; double now = now_s();
     if (now - report >= 5.0) {
@@ -1027,6 +1142,7 @@ static const struct DimRule th08_dim_rules[] = {
     { 99, 99, NULL, -1, -1, -1, -1, DIM_EFFECTS },
     { 99, 99, NULL, -1, -1, -1, -1, DIM_PLAYER_SHOTS },
 };
+static const uintptr_t th08_sprite_round_sites[4] = { 0x462959, 0x462967, 0x462975, 0x462983 };
 static const struct GameProfile th08_profile = {
     .identity = &game_identities[GI_TH08],
     .d3d8 = 1,
@@ -1035,6 +1151,7 @@ static const struct GameProfile th08_profile = {
     .update_only = th08_update_only,
     .replay_playing = th08_replay_playing,
     .layout = { .focus_mask = 4 },
+    .sprite_round_sites = th08_sprite_round_sites, .sprite_round_count = 4,
     .draw = { .world_prio = 8, .rules = th08_dim_rules, .rule_count = sizeof th08_dim_rules / sizeof *th08_dim_rules },
     .classes = th08_classes, .class_count = sizeof th08_classes / sizeof *th08_classes,
     .d3dx = "d3dx8.dll"

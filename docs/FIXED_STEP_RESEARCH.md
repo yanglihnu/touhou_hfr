@@ -95,9 +95,9 @@ the emitted game-specific timer/movement patches should be retained.
 ### Rendering is the largest missing abstraction
 
 [`src/core/interpolation.c`](../src/core/interpolation.c) tracks enemy positions at
-native frame boundaries and writes interpolated sprite positions at the end of the
-update runner. It is not a general previous/current physics-state snapshot system.
-TH11–13 currently supply `place_enemy`; TH10 and TH14 do not.
+native frame boundaries. TH11–16, TH18 and TH20 register sprite displacement for
+the draw hook. The hook applies the displacement to the native ANM position and
+restores that position when the VM draw returns.
 
 There is no common physics-tick history for players, bullets, items, shot geometry and
 lasers. Existing sprite/draw interception in [`src/game_profile.h`](../src/game_profile.h)

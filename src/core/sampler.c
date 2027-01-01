@@ -22,17 +22,18 @@ static int samp_module_of(uintptr_t a) {
     if (!GetModuleInformation(GetCurrentProcess(), h, &mi, sizeof mi)) return -1;
     GetModuleFileNameA(h, path, sizeof path); const char* p = strrchr(path, '\\'); p = p ? p + 1 : path;
     int i = g_samp_nmod++; g_samp_mod[i].base = (uintptr_t)mi.lpBaseOfDll; g_samp_mod[i].end = g_samp_mod[i].base + mi.SizeOfImage; g_samp_mod[i].hits = 0;
-    strncpy(g_samp_mod[i].name, p, sizeof g_samp_mod[i].name - 1); g_samp_mod[i].name[sizeof g_samp_mod[i].name - 1] = 0;
+    snprintf(g_samp_mod[i].name, sizeof g_samp_mod[i].name, "%s", p);
     return i;
 }
 static int samp_is_system(int m) {
-    if (m < 0) return 0; const char* n = g_samp_mod[m].name;
+    if (m < 0) return 0;
+    const char* n = g_samp_mod[m].name;
     return !_stricmp(n, "ntdll.dll") || !_stricmp(n, "kernelbase.dll") || !_stricmp(n, "kernel32.dll") || !_stricmp(n, "win32u.dll") || !_stricmp(n, "user32.dll") || !_stricmp(n, "gdi32full.dll");
 }
 static void samp_site(const char* key) {
     int free = -1;
     for (int i = 0; i < SAMP_SITES; ++i) { if (g_samp_site[i].hits && !strcmp(g_samp_site[i].key, key)) { g_samp_site[i].hits++; return; } if (!g_samp_site[i].hits && free < 0) free = i; }
-    if (free >= 0) { strncpy(g_samp_site[free].key, key, sizeof g_samp_site[free].key - 1); g_samp_site[free].key[sizeof g_samp_site[free].key - 1] = 0; g_samp_site[free].hits = 1; }
+    if (free >= 0) { snprintf(g_samp_site[free].key, sizeof g_samp_site[free].key, "%s", key); g_samp_site[free].hits = 1; }
 }
 /* the nearest of a few well-known ntdll/win32u entry points below an address: which wait it is */
 static const char* samp_syscall(uintptr_t eip) {
@@ -48,11 +49,20 @@ static const char* samp_syscall(uintptr_t eip) {
    is blocked on something; the wait reason narrows that something down. */
 static double g_samp_sleep_total, g_samp_sleep_max; static unsigned g_samp_sleep_n;
 static unsigned g_st_hist[9], g_st_wait[40], g_st_samples, g_st_cs_last, g_st_cs; static double g_st_t0;
+static size_t samp_append(char* buf, size_t cap, size_t pos, const char* fmt, ...) {
+    if (pos >= cap) return cap ? cap - 1 : 0;
+    va_list ap; va_start(ap, fmt);
+    int w = vsnprintf(buf + pos, cap - pos, fmt, ap);
+    va_end(ap);
+    if (w <= 0) return pos;
+    return pos + (size_t)w < cap ? pos + (size_t)w : cap - 1;
+}
 static void sampler_state_sample(void) {
     typedef LONG (WINAPI *NtQSI)(ULONG, PVOID, ULONG, PULONG);
     static NtQSI q; static uint8_t* buf; static ULONG cap = 2u << 20;
     if (!q) { HMODULE nt = GetModuleHandleA("ntdll.dll"); q = nt ? (NtQSI)(void*)GetProcAddress(nt, "NtQuerySystemInformation") : NULL; if (!q) return; }
-    if (!buf) buf = (uint8_t*)malloc(cap); if (!buf) return;
+    if (!buf) buf = (uint8_t*)malloc(cap);
+    if (!buf) return;
     ULONG need = 0; LONG st = q(5 /* SystemProcessInformation */, buf, cap, &need);
     if (st != 0) { if (need > cap) { free(buf); cap = need + (1u << 20); buf = (uint8_t*)malloc(cap); } return; }
     DWORD pid = GetCurrentProcessId(), tid = GetThreadId(g_sampler_target);
@@ -62,33 +72,60 @@ static void sampler_state_sample(void) {
             SYSTEM_THREAD_INFORMATION* ti = (SYSTEM_THREAD_INFORMATION*)(p + sizeof *pi);
             for (ULONG i = 0; i < pi->NumberOfThreads; ++i) if ((DWORD)(uintptr_t)ti[i].ClientId.UniqueThread == tid) {
                 ULONG state = ti[i].ThreadState, reason = ti[i].WaitReason, cs = ti[i].Reserved3;   /* Reserved3 is ContextSwitches */
-                if (state < 9) g_st_hist[state]++; if (state == 5 && reason < 40) g_st_wait[reason]++;
-                if (g_st_cs_last) g_st_cs += cs - g_st_cs_last; g_st_cs_last = cs; g_st_samples++;
+                EnterCriticalSection(&g_sampler_lock);
+                if (state < 9) g_st_hist[state]++;
+                if (state == 5 && reason < 40) g_st_wait[reason]++;
+                if (g_st_cs_last) g_st_cs += cs - g_st_cs_last;
+                g_st_cs_last = cs;
+                g_st_samples++;
+                LeaveCriticalSection(&g_sampler_lock);
                 break;
             }
             break;
         }
-        if (!pi->NextEntryOffset) break; p += pi->NextEntryOffset;
+        if (!pi->NextEntryOffset) break;
+        p += pi->NextEntryOffset;
     }
 }
 static void sampler_state_report(void) {
-    if (!g_st_samples) return;
+    unsigned hist[9], wait[40], samples, cs, sleep_n;
+    double sleep_total, sleep_max, t0, now = now_s();
+    EnterCriticalSection(&g_sampler_lock);
+    samples = g_st_samples;
+    if (!samples) { LeaveCriticalSection(&g_sampler_lock); return; }
+    memcpy(hist, g_st_hist, sizeof hist);
+    memcpy(wait, g_st_wait, sizeof wait);
+    cs = g_st_cs; t0 = g_st_t0;
+    sleep_total = g_samp_sleep_total; sleep_max = g_samp_sleep_max; sleep_n = g_samp_sleep_n;
+    memset(g_st_hist, 0, sizeof g_st_hist); memset(g_st_wait, 0, sizeof g_st_wait);
+    g_st_samples = 0; g_st_cs = 0; g_st_t0 = now;
+    g_samp_sleep_total = g_samp_sleep_max = 0; g_samp_sleep_n = 0;
+    LeaveCriticalSection(&g_sampler_lock);
+
     static const char* states[] = { "init", "ready", "running", "standby", "terminated", "waiting", "transition", "deferred-ready", "gate-wait" };
     static const char* reasons[] = { "Executive", "FreePage", "PageIn", "PoolAlloc", "DelayExecution", "Suspended", "UserRequest", "WrExecutive", "WrFreePage", "WrPageIn", "WrPoolAlloc", "WrDelayExecution", "WrSuspended", "WrUserRequest", "WrEventPair", "WrQueue", "WrLpcReceive", "WrLpcReply", "WrVirtualMemory", "WrPageOut", "WrRendezvous", "WrKeyedEvent", "WrTerminated", "WrProcessInSwap", "WrCpuRateControl", "WrCalloutStack", "WrKernel", "WrResource", "WrPushLock", "WrMutex", "WrQuantumEnd", "WrDispatchInt", "WrPreempted", "WrYieldExecution", "WrFastMutex", "WrGuardedMutex", "WrRundown", "WrAlertByThreadId", "WrDeferredPreempt", "?" };
-    char line[700]; int n = snprintf(line, sizeof line, "main thread state (%u samples):", g_st_samples);
-    for (int i = 0; i < 9; ++i) if (g_st_hist[i]) n += snprintf(line + n, sizeof line - n, " %s %u%%", states[i], g_st_hist[i] * 100 / g_st_samples);
-    n += snprintf(line + n, sizeof line - n, "; waits:");
-    for (int i = 0; i < 40 && n < (int)sizeof line - 40; ++i) if (g_st_wait[i]) n += snprintf(line + n, sizeof line - n, " %s %u%%", reasons[i < 39 ? i : 39], g_st_wait[i] * 100 / g_st_samples);
-    double dt = now_s() - g_st_t0; n += snprintf(line + n, sizeof line - n, "; context switches %.0f/s; the watcher's own Sleep(1): mean %.2f ms, worst %.1f ms", dt > 0 ? g_st_cs / dt : 0.0, g_samp_sleep_n ? g_samp_sleep_total / g_samp_sleep_n * 1000.0 : 0.0, g_samp_sleep_max * 1000.0);
-    g_samp_sleep_total = g_samp_sleep_max = 0; g_samp_sleep_n = 0;
+    char line[700]; size_t n = samp_append(line, sizeof line, 0, "main thread state (%u samples):", samples);
+    for (int i = 0; i < 9; ++i) if (hist[i]) n = samp_append(line, sizeof line, n, " %s %u%%", states[i], hist[i] * 100 / samples);
+    n = samp_append(line, sizeof line, n, "; waits:");
+    for (int i = 0; i < 40 && n < sizeof line - 40; ++i) if (wait[i]) n = samp_append(line, sizeof line, n, " %s %u%%", reasons[i < 39 ? i : 39], wait[i] * 100 / samples);
+    double dt = now - t0;
+    samp_append(line, sizeof line, n, "; context switches %.0f/s; the watcher's own sleep: mean %.2f ms, worst %.1f ms", dt > 0 ? cs / dt : 0.0, sleep_n ? sleep_total / sleep_n * 1000.0 : 0.0, sleep_max * 1000.0);
     LOG("%s", line);
-    memset(g_st_hist, 0, sizeof g_st_hist); memset(g_st_wait, 0, sizeof g_st_wait); g_st_samples = 0; g_st_cs = 0; g_st_t0 = now_s();
 }
 static int g_sampler_stacks = 0;   /* 1: also suspend the thread and read its stack (the module/path report) */
 static DWORD WINAPI sampler_main(void* arg) {
     (void)arg;
     while (!g_sampler_stop) {
-        { double t = now_s(); Sleep(1); t = now_s() - t; g_samp_sleep_total += t; g_samp_sleep_n++; if (t > g_samp_sleep_max) g_samp_sleep_max = t; }
+        if (!cfg.debug) { Sleep(250); continue; }
+        /* Without stack sampling, 100 Hz avoids hammering NtQuerySystemInformation(5, 2 MiB) at 1 kHz. */
+        DWORD interval = g_sampler_stacks ? 1u : 10u;
+        {
+            double t = now_s(); Sleep(interval); t = now_s() - t;
+            EnterCriticalSection(&g_sampler_lock);
+            g_samp_sleep_total += t; g_samp_sleep_n++;
+            if (t > g_samp_sleep_max) g_samp_sleep_max = t;
+            LeaveCriticalSection(&g_sampler_lock);
+        }
         sampler_state_sample();
         if (!g_sampler_stacks) continue;
         if (SuspendThread(g_sampler_target) == (DWORD)-1) continue;
@@ -111,12 +148,13 @@ static DWORD WINAPI sampler_main(void* arg) {
             g_samp_system++;
             /* the wait it sits in, then the first return addresses up the stack outside the
                system modules, in order (innermost first): the path it was called by */
-            char key[160]; int n = snprintf(key, sizeof key, "%s", samp_syscall(eip)); int found = 0; uintptr_t last = 0;
-            for (int i = 0; i < nstack && i < 160 && found < 5 && n < (int)sizeof key - 30; ++i) {
+            char key[160]; size_t n = samp_append(key, sizeof key, 0, "%s", samp_syscall(eip)); int found = 0; uintptr_t last = 0;
+            for (int i = 0; i < nstack && i < 160 && found < 5 && n < sizeof key - 30; ++i) {
                 uintptr_t a = stack[i]; if (a < 0x10000 || a == last) continue;
                 int mm = (a >= g_samp_game_lo && a < g_samp_game_hi) ? -2 : samp_module_of(a);
                 if (mm == -1 || (mm >= 0 && samp_is_system(mm))) continue;
-                n += snprintf(key + n, sizeof key - n, " %s+%x", mm == -2 ? "game" : g_samp_mod[mm].name, (unsigned)(a - (mm == -2 ? g_samp_game_lo : g_samp_mod[mm].base))); found++; last = a;
+                n = samp_append(key, sizeof key, n, " %s+%x", mm == -2 ? "game" : g_samp_mod[mm].name, (unsigned)(a - (mm == -2 ? g_samp_game_lo : g_samp_mod[mm].base)));
+                found++; last = a;
             }
             samp_site(key);
         }
@@ -126,11 +164,17 @@ static DWORD WINAPI sampler_main(void* arg) {
 }
 static void sampler_start(void) {
     if (g_sampler_thread) return;
+    HANDLE target = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &target,
+                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0) || !target)
+        return;
     InitializeCriticalSection(&g_sampler_lock);
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_sampler_target, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
+    g_sampler_target = target;
     MODULEINFO mi; if (GetModuleInformation(GetCurrentProcess(), GetModuleHandleA(NULL), &mi, sizeof mi)) { g_samp_game_lo = (uintptr_t)mi.lpBaseOfDll; g_samp_game_hi = g_samp_game_lo + mi.SizeOfImage; }
+    g_st_t0 = now_s();
     g_sampler_thread = CreateThread(NULL, 0, sampler_main, NULL, 0, NULL);
-    g_st_t0 = now_s(); LOG("sampler: watching the main thread at 1 kHz");
+    if (!g_sampler_thread) { CloseHandle(g_sampler_target); g_sampler_target = NULL; DeleteCriticalSection(&g_sampler_lock); return; }
+    LOG("sampler: watching the main thread at %d Hz", g_sampler_stacks ? 1000 : 100);
 }
 static double now_s(void);
 static void sampler_report(void) {
@@ -138,13 +182,13 @@ static void sampler_report(void) {
     sampler_state_report();
     if (!g_sampler_stacks) return;
     EnterCriticalSection(&g_sampler_lock);
-    char line[1200]; int n = snprintf(line, sizeof line, "samples: %u, in the system %u;", g_samp_total, g_samp_system);
-    for (int i = 0; i < g_samp_nmod && n < (int)sizeof line - 60; ++i) if (g_samp_mod[i].hits * 100 >= g_samp_total) n += snprintf(line + n, sizeof line - n, " %s %u%%", g_samp_mod[i].name, g_samp_total ? g_samp_mod[i].hits * 100 / g_samp_total : 0);
-    n += snprintf(line + n, sizeof line - n, "; blocked in:");
+    char line[1200]; size_t n = samp_append(line, sizeof line, 0, "samples: %u, in the system %u;", g_samp_total, g_samp_system);
+    for (int i = 0; i < g_samp_nmod && n < sizeof line - 60; ++i) if (g_samp_mod[i].hits * 100 >= g_samp_total) n = samp_append(line, sizeof line, n, " %s %u%%", g_samp_mod[i].name, g_samp_total ? g_samp_mod[i].hits * 100 / g_samp_total : 0);
+    n = samp_append(line, sizeof line, n, "; blocked in:");
     for (int k = 0; k < 4; ++k) {
         int best = -1; for (int i = 0; i < SAMP_SITES; ++i) if (g_samp_site[i].hits && (best < 0 || g_samp_site[i].hits > g_samp_site[best].hits)) best = i;
-        if (best < 0 || g_samp_site[best].hits * 50 < g_samp_system || n >= (int)sizeof line - 200) break;
-        n += snprintf(line + n, sizeof line - n, " [%s](%u)", g_samp_site[best].key, g_samp_site[best].hits);
+        if (best < 0 || g_samp_site[best].hits * 50 < g_samp_system || n >= sizeof line - 200) break;
+        n = samp_append(line, sizeof line, n, " [%s](%u)", g_samp_site[best].key, g_samp_site[best].hits);
         g_samp_site[best].hits = 0;
     }
     memset(g_samp_site, 0, sizeof g_samp_site); for (int i = 0; i < g_samp_nmod; ++i) g_samp_mod[i].hits = 0; g_samp_total = g_samp_system = 0;

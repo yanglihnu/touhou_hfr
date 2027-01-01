@@ -13,6 +13,7 @@ The two documents a newcomer needs are at the repository root:
 | [BUILDING.md](BUILDING.md) | Toolchains and build commands. |
 | [TESTING.md](TESTING.md) | What the two test suites cover, how they differ, and what still has to be checked by hand. |
 | [OTHER_MODS.md](OTHER_MODS.md), [REPLAYS.md](REPLAYS.md), [UPGRADING.md](UPGRADING.md), [CREDITS.md](CREDITS.md) | User-facing detail moved out of the README. |
+| [README_ZH.md](../README_ZH.md) | Simplified Chinese user guide: localization setup (`thcrap`, `thXXc.exe`, Steam TH20, TH06 New Classic), `install_cn.ps1` / `setup_cn.bat`, `touhou_hfr_cn.ini`, and the localized F11 menu. |
 | [FIXED_STEP_RESEARCH.md](FIXED_STEP_RESEARCH.md) | Separating simulation from presentation: the current timing paths, measured step sizes, implementation scope, replay/input risks and a staged migration plan. |
 
 ## Per-game records
@@ -22,6 +23,7 @@ patch site is and why, and the bugs met on the way.
 
 | Game | Record |
 | --- | --- |
+| Touhou 7 — Perfect Cherry Blossom | [games/TH07_DEVNOTES.md](games/TH07_DEVNOTES.md) |
 | Touhou 8 — Imperishable Night | [games/TH08_DEVNOTES.md](games/TH08_DEVNOTES.md) |
 | Touhou 10 — Mountain of Faith | [games/TH10_DEVNOTES.md](games/TH10_DEVNOTES.md) |
 | Touhou 11 — Subterranean Animism | [games/TH11_DEVNOTES.md](games/TH11_DEVNOTES.md) |

@@ -47,6 +47,8 @@ enum {
     UI_SPEED_KEY_RESET,
     UI_REPLAY_SAFE,
     UI_SPEED_KEYS,            /* the game speed hotkeys are listened to (saved; off leaves the keys to the game) */           /* read-only: the replays carry the sub-stepping settings (TH08; not New Classic) */
+    UI_LANGUAGE,              /* 0=auto, 1=en, 2=zh-cn */
+    UI_EFFECTIVE_ZH,          /* read-only: 1 when UI renders in Simplified Chinese */
     UI_SETTING_COUNT
 };
 
@@ -103,6 +105,7 @@ void hfr_menu_toggle(void);
 int  hfr_menu_visible(void);
 int  hfr_menu_ready(void);
 int  hfr_menu_typing(void);   /* a text field in the menu has the keyboard (typing_block.h) */
+int  hfr_menu_wants_draw(void);   /* true if anything (menu, hint, speed note) needs rendering this frame */
 #else
 static int  hfr_menu_init(void* dev, HWND hwnd) { (void)dev; (void)hwnd; return 0; }
 static void hfr_menu_shutdown(void) {}
@@ -114,6 +117,7 @@ static void hfr_menu_toggle(void) {}
 static int  hfr_menu_visible(void) { return 0; }
 static int  hfr_menu_ready(void) { return 0; }
 static int  hfr_menu_typing(void) { return 0; }
+static int  hfr_menu_wants_draw(void) { return 0; }
 #endif
 
 #ifdef __cplusplus

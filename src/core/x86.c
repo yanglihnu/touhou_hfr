@@ -1,21 +1,28 @@
 /* ------------------------------------------------------------------ mini assembler for guard stubs */
+enum { STUB_MEM_CAP = 0x10000 };
 static uint8_t* g_stub_mem; static size_t g_stub_used;
 static uint8_t* stub_begin(void) {
-    if (!g_stub_mem) g_stub_mem = (uint8_t*)VirtualAlloc(NULL, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!g_stub_mem) g_stub_mem = (uint8_t*)VirtualAlloc(NULL, STUB_MEM_CAP, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     return g_stub_mem ? g_stub_mem + g_stub_used : NULL;
 }
 static uint8_t* g_p;
-#define E(...) do { const uint8_t b_[] = { __VA_ARGS__ }; memcpy(g_p, b_, sizeof b_); g_p += sizeof b_; } while (0)
-static void E32(uint32_t v) { memcpy(g_p, &v, 4); g_p += 4; }
-static void EJMP(uintptr_t target) { *g_p++ = 0xE9; E32((uint32_t)(target - ((uintptr_t)g_p + 4))); }
-static void EJCC(uint8_t cc, uintptr_t target) { *g_p++ = 0x0F; *g_p++ = cc; E32((uint32_t)(target - ((uintptr_t)g_p + 4))); } /* cc: 0x84 je, 0x85 jne, 0x8e jle ... */
-static void ECALL(uintptr_t target) { *g_p++ = 0xE8; E32((uint32_t)(target - ((uintptr_t)g_p + 4))); }
-static void ECOPY(uintptr_t src, size_t n) { memcpy(g_p, (void*)src, n); g_p += n; }
-static void stub_end(void) { g_stub_used = (size_t)(g_p - g_stub_mem); }
-/* redirect addr (n bytes, n>=5) to the stub being built at g_p */
+static void stub_emit(const void* data, size_t n) {
+    if (!g_stub_mem || !g_p || (size_t)(g_p - g_stub_mem) + n > STUB_MEM_CAP) { g_patch_failed = 1; return; }
+    memcpy(g_p, data, n);
+    g_p += n;
+}
+#define E(...) do { const uint8_t b_[] = { __VA_ARGS__ }; stub_emit(b_, sizeof b_); } while (0)
+static void E32(uint32_t v) { stub_emit(&v, 4); }
+static void EJMP(uintptr_t target) { E(0xE9); E32((uint32_t)(target - ((uintptr_t)g_p + 4))); }
+static void EJCC(uint8_t cc, uintptr_t target) { E(0x0F, cc); E32((uint32_t)(target - ((uintptr_t)g_p + 4))); } /* cc: 0x84 je, 0x85 jne, 0x8e jle ... */
+static void ECALL(uintptr_t target) { E(0xE8); E32((uint32_t)(target - ((uintptr_t)g_p + 4))); }
+static void ECOPY(uintptr_t src, size_t n) { stub_emit((const void*)src, n); }
+static void stub_end(void) { if (g_stub_mem && g_p >= g_stub_mem) g_stub_used = (size_t)(g_p - g_stub_mem); }
+/* redirect addr (5<=n<=32) to the stub being built at g_p */
 static uint8_t* g_stub_start;
 #define STUB_BEGIN() (g_stub_start = g_p)
 static void hook_site(uintptr_t addr, size_t n, const void* expect) {
+    if (!g_stub_start || n < 5 || n > 32) { LOG("site patch @%08x invalid (n=%u)", (unsigned)addr, (unsigned)n); g_patch_failed = 1; g_stub_start = NULL; return; }
     uint8_t b[32]; memset(b, 0x90, sizeof b); b[0] = 0xE9; int32_t rel = (int32_t)((uintptr_t)g_stub_start - (addr + 5)); memcpy(b + 1, &rel, 4);
     if (!patch_bytes(addr, b, n, expect)) LOG("site patch @%08x failed", (unsigned)addr);
     g_stub_start = NULL;

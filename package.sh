@@ -13,7 +13,7 @@ R="$P/touhou_hfr_v$V"
 mkdir -p "$R/source" "$R/shaders" releases
 
 # What a player unzips: the runtime, its configuration template, the installer and the docs.
-cp build/dinput8.dll build/touhou_hfr.dll build/touhou_hfr.exe touhou_hfr.ini install.ps1 "$R/"
+cp build/dinput8.dll build/touhou_hfr.dll build/touhou_hfr.exe build/touhou_hfr_cn.exe touhou_hfr.ini install.ps1 "$R/"
 if [ "${HFR64:-0}" = 1 ]; then cp build/touhou_hfr64.exe build/touhou_hfr64.dll build/dxgi.dll "$R/"; fi
 cp shaders/*.hlsl shaders/README.md "$R/shaders/"
 # Docs are copied wholesale rather than enumerated: a new document ships without

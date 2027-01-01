@@ -28,5 +28,14 @@ static void test_fixed_quad(void) {
         fixed_quad_shape(&h,0.5,predict,out);
         for(int i=0;i<4;++i) assert(fabsf(out[i][0]*out[i][0]+out[i][1]*out[i][1]-8)<1e-4f);
     }
-    puts("PASS: shared quad interpolation/prediction, rotation, VM reuse, script reset, gaps and teleports");
+    /* Non-uniform scaling bends corners in opposite directions and must use linear lerp, not twist. */
+    memset(&h,0,sizeof h);
+    for(int i=0;i<4;++i) {
+        h.previous[i][0]=(i&1)?2:-2; h.previous[i][1]=(i&2)?2:-2;
+        h.current[i][0]=(i&1)?4:-4;  h.current[i][1]=(i&2)?2:-2;
+    }
+    fixed_quad_shape(&h,0.5,0,out);
+    assert(fabsf(out[0][0]+3.0f)<1e-4f && fabsf(out[0][1]+2.0f)<1e-4f);
+    assert(fabsf(out[1][0]-3.0f)<1e-4f && fabsf(out[1][1]+2.0f)<1e-4f);
+    puts("PASS: shared quad interpolation/prediction, rotation, non-uniform scale, VM reuse, script reset, gaps and teleports");
 }

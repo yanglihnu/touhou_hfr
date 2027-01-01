@@ -5,7 +5,53 @@
    relocate_profile). And it is an unoptimised build: the update list is a container walked
    with registered iterators, which cannot be walked safely from outside, so the game keeps its
    runner and only the node call is taken (GameProfile.runner_wrap). */
+#include <shellapi.h>
+#include "th20_zh_hans.h"
 #define V(a) HFR_VA(a)
+
+/* The native Steam process reaches this only after the regular startup and HFR's
+   code-site checks. At that point thcrap can load a single localization stage. */
+static void th20_load_zh_hans(void) {
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return;
+    int requested = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (!wcscmp(argv[i], L"" TH20_ZH_HANS_ARG)) { requested = 1; break; }
+    }
+    LocalFree(argv);
+    if (!requested || GetModuleHandleA("thcrap.dll")) return;
+
+    char path[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, path, sizeof path);
+    char* name = len && len < sizeof path ? strrchr(path, '\\') : NULL;
+    if (!name || sizeof path - (size_t)(name + 1 - path) < sizeof TH20_ZH_HANS_CONFIG) {
+        LOG("TH20 Simplified Chinese: cannot locate the game directory");
+        return;
+    }
+    ++name;
+    strcpy(name, TH20_ZH_HANS_CONFIG);
+    DWORD attributes = GetFileAttributesA(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        LOG("TH20 Simplified Chinese: missing localization stack");
+        return;
+    }
+    strcpy(name, TH20_ZH_HANS_DLL);
+    HMODULE module = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!module) {
+        LOG("TH20 Simplified Chinese: cannot load thcrap (%lu)", (unsigned long)GetLastError());
+        return;
+    }
+    int (__cdecl *init)(const char*) = (void*)GetProcAddress(module, "thcrap_init");
+    if (!init) {
+        LOG("TH20 Simplified Chinese: thcrap_init is unavailable");
+        FreeLibrary(module);
+        return;
+    }
+    int status = init(TH20_ZH_HANS_RUNCONFIG);
+    LOG("TH20 Simplified Chinese: thcrap initialization returned %d", status);
+    reassert_imports();
+}
 
 /* One update pass with no frame drawn behind it: what the frame function does before it
    draws. Returns non-zero when the game asked to exit. */
@@ -39,11 +85,13 @@ static __attribute__((thiscall, used)) int th20_replay_load(void* mgr, char* fil
 }
 
 /* Timer::operator% (0x472040) where the game asks "is this the Nth frame": true on every tick
-   of that frame when the timer is sub-stepped, so it is answered on the frame's first tick
-   only. At one tick a frame that is every tick, and the game's own slow-motion repeats as it
-   always did. Only for callers that test the result against zero. */
+   of that frame when the timer is sub-stepped, so gate on the timer's integer actually crossing
+   (prev != int). That handles fractional refresh rates cleanly without skipping or repeating
+   multiples of N, while g_factor == 1.0f preserves stock slow-motion repeats. Only for callers
+   that test the result against zero. */
 static __attribute__((thiscall, used)) int th20_timer_every(const int32_t* timer, int n) {
-    return g_major ? timer[1] % n : 1;
+    if (!n) return 1;
+    return (g_factor == 1.0f || timer[0] != timer[1]) ? (timer[1] % n) : 1;
 }
 
 /* Timer::operator+= and -= (0x45c300, 0x4c9170, 0x535770) multiply what they add by the game
@@ -63,12 +111,27 @@ typedef __attribute__((thiscall)) void (*Th20TimerFloat)(int32_t*, float);
 static __attribute__((thiscall, used)) void th20_timer_sub_int(int32_t* timer, int n) {
     if (g_factor == 1.0f) ((Th20TimerInt)HFR_VA(0x4c9170))(timer, n); else th20_timer_jump(timer, -(float)n);
 }
-/* ... and where the jump stands in for the tick -- "if (timer >= 14) timer -= 14; else
-   timer++" -- the wrapping call is a whole frame in which the timer did not advance, but only
-   one tick of k. The k-1 ticks that follow would put the cycle (k-1)/k of a frame ahead, so
-   the jump takes those back as well. */
+/* ... and where the jump stands in for the tick -- "if (timer >= n) timer -= n; else
+   timer++" -- the wrapping frame spends a full logical frame on value `n` (total period
+   n + 1: 15 for t1, 120 for t2). Advance the float by g_factor * s across [n, n + 1) while
+   holding prev = cur = n (so changed() stays false during the wrap frame), and wrap modulo
+   (n + 1) only once f reaches n + 1: step 0 then fires exactly one frame later with zero
+   double-fires, zero dead frames, and exact phase lock between t1 and t2. */
 static __attribute__((thiscall, used)) void th20_timer_wrap(int32_t* timer, int n) {
-    if (g_factor == 1.0f) ((Th20TimerInt)HFR_VA(0x4c9170))(timer, n); else th20_timer_jump(timer, -(float)n - (1.0f - g_factor));
+    if (g_factor == 1.0f) { ((Th20TimerInt)HFR_VA(0x4c9170))(timer, n); return; }
+    float s = (g_logical > 0.99f && g_logical < 1.01f) ? 1.0f : g_logical;
+    float f = ((float*)timer)[2] + g_factor * s;
+    float limit = (float)(n + 1);
+    if (f >= limit) {
+        f -= limit;
+        timer[0] = timer[1];
+        ((float*)timer)[2] = f;
+        timer[1] = (int32_t)f;
+    } else {
+        timer[0] = timer[1];
+        ((float*)timer)[2] = f;
+        timer[1] = (int32_t)f;
+    }
 }
 static __attribute__((thiscall, used)) void th20_timer_add_int(int32_t* timer, int n) {
     if (g_factor == 1.0f) ((Th20TimerInt)HFR_VA(0x45c300))(timer, n); else th20_timer_jump(timer, (float)n);
@@ -79,32 +142,80 @@ static __attribute__((thiscall, used)) void th20_timer_sub_float(int32_t* timer,
 
 /* "Did the player's state timer move on this frame?" (0x4c0ce0) -- the game's own slow-motion
    gate on damage: an enemy takes none from her shots in a call where the integer at
-   [player+0x648] did not change. Enemies run once a frame, on its first tick, and a sub-stepped
-   player has by then advanced her timer by 1/k: never changed at k = 2, and no enemy can be
-   hurt. The question is answered over the whole frame instead: the integer now against the
-   integer at the same point of the previous frame (th20_node takes both, after her update on
-   a frame's first tick). */
-static int32_t th20_ptimer_now, th20_ptimer_before;
+   [player+0x648] did not change. Snapshotting the sub-stepped integer across major ticks
+   dropped damage at fractional refresh rates whenever two major ticks spanned < 1.0 frame
+   (e.g. 213/256 at 144 Hz). Track a frame-domain logical accumulator on major ticks instead
+   so 0% of frames drop at g_logical=1.0 while ECL slow-motion throttles identically to 60 Hz. */
+static const uint8_t* th20_ptimer_player;
+static double th20_ptimer_acc;
+static int th20_ptimer_ticked = 1;
 typedef __attribute__((thiscall)) int (*Th20PlayerTicked)(void*);
 static __attribute__((thiscall, used)) int th20_player_ticked(void* player) {
-    if (g_dt == 1.0f) return ((Th20PlayerTicked)HFR_VA(0x4c0ce0))(player);    /* g_factor is 1 here: the caller is a per-frame node */
-    return th20_ptimer_now != th20_ptimer_before;
+    if (!ticks_sliced()) return ((Th20PlayerTicked)HFR_VA(0x4c0ce0))(player);
+    return th20_ptimer_ticked;
 }
 
-/* The options. Each one closes 30% of the distance to its place once a call, in integers
-   (0x4fab38..0x4fac2a), which is a per-frame rate and runs on the frame's first tick only. In
-   between, the option is drawn -- and fires -- where it would be if it were carried along with
-   her: its frame position plus what she has moved since that tick. For steady movement that is
-   exactly where the approach puts it a frame later, so nothing jumps on the next first tick.
-   Called after the option's integer position has been converted to the float vector the two
-   sprites and [option+0x10] are given. */
-static int32_t th20_player_at_major[2];
-void __cdecl __attribute__((used)) th20_option_display(const uint8_t* player, float* v) {
-    const int32_t* pos = (const int32_t*)(player + 0x620);
-    if (g_major) { th20_player_at_major[0] = pos[0]; th20_player_at_major[1] = pos[1]; return; }
-    if (g_factor == 1.0f) return;
-    v[0] += (float)(pos[0] - th20_player_at_major[0]) / 128.0f;
-    v[1] += (float)(pos[1] - th20_player_at_major[1]) / 128.0f;
+/* The options. Each one closes 30% of the distance to its place once a frame, in integers
+   (0x4fab38..0x4fac2a), which is gated to g_major. Rather than adding 100% of player delta
+   on minor ticks (which overshoots and snaps back against the 30% chase and leaves stop/focus
+   transitions at 60 Hz), track each option's own previous and current 60 Hz float positions
+   at the verified 0x4fac3f site. On g_major keep v bit-for-bit at native `last` (since
+   [option+0xdc] is both drawn and fired from, preserving exact 60 Hz firing coordinates and
+   zero replay divergence), and on minor ticks extrapolate smoothly along the option's own
+   velocity (`last + (last - prev) * g_phase`). */
+enum { TH20_OPT_SLOTS = 32 };
+static struct {
+    const uint8_t* option;
+    float prev[2], last[2];
+    uint64_t seen;
+} th20_opt_track[TH20_OPT_SLOTS];
+static uint64_t th20_opt_frame;
+static const uint8_t* th20_opt_player;
+static unsigned th20_opt_last_tick;
+static int th20_opt_last_rate;
+
+static void th20_opt_reset(void) {
+    th20_opt_frame += 2;
+}
+
+void __cdecl __attribute__((used)) th20_option_display(const uint8_t* option, float* v) {
+    if (!option || !v || !cfg.enemy_interp || !ticks_sliced()) return;
+
+    int slot = -1, free_slot = -1;
+    for (int i = 0; i < TH20_OPT_SLOTS; ++i) {
+        if (th20_opt_track[i].option == option) { slot = i; break; }
+        if (free_slot < 0 && (!th20_opt_track[i].option || th20_opt_frame - th20_opt_track[i].seen > 1))
+            free_slot = i;
+    }
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) return;
+
+    if (g_major) {
+        if (!g_skip_update) {
+            int continuous = th20_opt_track[slot].option == option &&
+                             th20_opt_track[slot].seen == th20_opt_frame - 1;
+            th20_opt_track[slot].prev[0] = continuous ? th20_opt_track[slot].last[0] : v[0];
+            th20_opt_track[slot].prev[1] = continuous ? th20_opt_track[slot].last[1] : v[1];
+            th20_opt_track[slot].last[0] = v[0];
+            th20_opt_track[slot].last[1] = v[1];
+            th20_opt_track[slot].option = option;
+            th20_opt_track[slot].seen = th20_opt_frame;
+        }
+        return;   /* keep [option+0xdc] exact at native 60 Hz on boundary ticks */
+    }
+
+    if (th20_opt_track[slot].option != option || th20_opt_track[slot].seen != th20_opt_frame) return;
+    if (fabsf(v[0] - th20_opt_track[slot].last[0]) > 1e-2f ||
+        fabsf(v[1] - th20_opt_track[slot].last[1]) > 1e-2f) return;
+    float frac = (float)g_phase;
+    if (frac <= 0.0f) return;
+    if (frac > 1.0f) frac = 1.0f;
+    float dx = th20_opt_track[slot].last[0] - th20_opt_track[slot].prev[0];
+    float dy = th20_opt_track[slot].last[1] - th20_opt_track[slot].prev[1];
+    if (!isfinite(dx) || !isfinite(dy) || fabsf(dx) > 48.0f || fabsf(dy) > 48.0f) return;
+    if (dx == 0.0f && dy == 0.0f) return;
+    v[0] = th20_opt_track[slot].last[0] + dx * frac;
+    v[1] = th20_opt_track[slot].last[1] + dy * frac;
 }
 
 /* Own option ([game] in the ini, a checkbox under the dimming sliders). While a bullet is within
@@ -151,10 +262,37 @@ extern void __cdecl hfr_wrap_end(void);
 #define TH20_ITEMS   (*(uint8_t**)HFR_VA(0x5ba574))
 int __cdecl __attribute__((used)) th20_node(uint32_t fn, void* arg) {
     uint32_t f = fn - (uint32_t)(g_image_base - HFR_PREFERRED_BASE);
+    if (f == 0x4feda0) {
+        const uint8_t* pl = *(uint8_t* const*)g_game->addr.player;
+        if (pl != th20_opt_player || g_tick < th20_opt_last_tick || g_logic_rate != th20_opt_last_rate) {
+            th20_opt_reset();
+            th20_opt_player = pl;
+            th20_opt_last_rate = g_logic_rate;
+        }
+        th20_opt_last_tick = g_tick;
+        if (g_major && !g_skip_update) ++th20_opt_frame;
+    }
     int r = hfr_wrap_node(fn, arg);
     if (f == 0x4feda0 && g_major && !g_skip_update) {
         const uint8_t* pl = *(uint8_t* const*)g_game->addr.player;
-        if (pl) { th20_ptimer_before = th20_ptimer_now; th20_ptimer_now = *(const int32_t*)(pl + 0x648); }
+        if (pl) {
+            if (pl != th20_ptimer_player) {
+                th20_ptimer_player = pl;
+                th20_ptimer_acc = 0.0;
+                th20_ptimer_ticked = 1;
+            } else {
+                float s = (g_logical > 0.99f && g_logical < 1.01f) ? 1.0f : g_logical;
+                if (s < 0.0f) s = 0.0f;
+                th20_ptimer_acc += (double)s;
+                int whole = (int)th20_ptimer_acc;
+                th20_ptimer_acc -= (double)whole;
+                th20_ptimer_ticked = (whole != 0);
+            }
+        } else {
+            th20_ptimer_player = NULL;
+            th20_ptimer_acc = 0.0;
+            th20_ptimer_ticked = 0;
+        }
     }
     return r;
 }
@@ -285,7 +423,7 @@ static void th20_install_sites(void) {
     gate_block(V(0x4fab38), 10, V(0x4fac2a), 0, -1);
     STUB_BEGIN();
     E(0x8d, 0x45, 0xe8, 0x50);                                    /* lea eax,[ebp-0x18]; push eax */
-    E(0xff, 0x75, 0xe4);                                          /* push [ebp-0x1c]: the player */
+    E(0xff, 0x75, 0x08);                                          /* push [ebp+0x08]: the option */
     ECALL((uintptr_t)th20_option_display); E(0x83, 0xc4, 0x08);
     ECOPY(V(0x4fac3f), 9); EJMP(V(0x4fac48)); site_hook(V(0x4fac3f), 9);
     site_call(V(0x4c04bf), th20_player_ticked);
@@ -310,8 +448,9 @@ static void th20_install_sites(void) {
     /* An effect spawned, with random numbers, on every 30th frame of a player-side timer. */
     site_call(V(0x502c67), th20_timer_every);
 
-    /* --- The graze tint and shake, behind its switch (th20_toggles). --- */
+    /* --- D14: The graze tint and shake (+ 2 RNG draws), gated to g_major behind its switch. --- */
     STUB_BEGIN();
+    E_not_major(); EJCC(0x84, V(0x4851ef));                                     /* minor tick: keep last offset, 0 RNG draws */
     E(0x83, 0x3d); E32((uint32_t)(uintptr_t)&th20_graze_bullets); E(0x00);      /* cmp dword [switch],0 */
     { uint8_t* je = g_p; E(0x74, 0x00);
       ECOPY(V(0x4850a2), 8); EJMP(V(0x4850aa));                                 /* on: the game's block */
@@ -353,30 +492,18 @@ static const char* th20_anm_name(const uint8_t* vm) {
    (the first world object), the player's band 28..34 from pl*.anm layers 13..15, the item
    manager at 35 and the bullet manager at 41, both from bullet.anm, effect.anm in layers of its
    own at 37, 46, 49 and 50, and from 60 up the interface. */
-/* Enemies run once a frame and their sprites are placed between frame positions
-   (interpolation.c). An enemy's data is at +0x88: its final position at data+0x110, a vector
-   of sprite slots at data+0xc (begin and end at +4 and +8 of it; a slot is 0x14 bytes: the VM
-   handle, a three-float offset, a parent slot index or -1). EnemyData::update places them at
-   0x4a8300: position + offset, plus the three floats at +0x2c of the parent's VM, written to
-   the VM's position at +0x5bc; bit 10 of the flags at data+0x2cc leaves them alone. */
+/* EnemyData::update at 0x4a8300 places the VMs at +0x5bc. The data at enemy +0x88
+   keeps its sprite handles in a vector at +0xc, with a stride of 0x14 bytes. */
 typedef __attribute__((thiscall)) uint8_t* (*Th20VmOf)(void* handle);
-static void th20_place_enemy(uint8_t* e, uint8_t* am, uint32_t flags, const float* R) {
-    (void)am; (void)flags;
-    const uint8_t* vec = e + 0x88 + 0xc;
-    uint8_t* begin = *(uint8_t* const*)(vec + 4); uint8_t* end = *(uint8_t* const*)(vec + 8);
+static void th20_queue_enemy_sprites(uint8_t* enemy, uint8_t* am, const float delta[3]) {
+    (void)am;
+    const uint8_t* vec = enemy + 0x88 + 0xc;
+    uint8_t* begin = *(uint8_t* const*)(vec + 4);
+    uint8_t* end = *(uint8_t* const*)(vec + 8);
     if (!begin || end < begin || (size_t)(end - begin) > 64 * 0x14) return;
     const Th20VmOf vm_of = (Th20VmOf)HFR_VA(0x44ced0);
-    for (uint8_t* s = begin; s + 0x14 <= end; s += 0x14) {
-        uint8_t* vm = vm_of(s);
-        if (!vm) continue;
-        const float* off = (const float*)(s + 4); const int parent = *(const int*)(s + 0x10);
-        float p[3] = { R[0] + off[0], R[1] + off[1], R[2] + off[2] };
-        if (parent >= 0 && begin + (size_t)parent * 0x14 + 0x14 <= end) {
-            const uint8_t* pvm = vm_of(begin + (size_t)parent * 0x14);
-            if (pvm) { const float* pp = (const float*)(pvm + 0x2c); p[0] += pp[0]; p[1] += pp[1]; p[2] += pp[2]; }
-        }
-        memcpy(vm + 0x5bc, p, sizeof p);
-    }
+    for (uint8_t* slot = begin; end - slot >= 0x14; slot += 0x14)
+        queue_sprite_offset(vm_of(slot), 0x5bc, delta);
 }
 
 static const struct DimRule th20_dim_rules[] = {
@@ -384,9 +511,9 @@ static const struct DimRule th20_dim_rules[] = {
     { 35, 35, NULL,          -1, -1, -1, -1, DIM_ITEMS },
     { 41, 41, "bullet.anm",  -1, -1, -1, -1, DIM_NONE },
     { 27, 34, "effect.anm",  -1, -1, -1, -1, DIM_NONE },       /* the focus ring and the hitbox */
-    { -1, -1, "pl*.anm",     14, 14, -1, -1, DIM_NONE },       /* the player herself */
-    { -1, -1, "pl*.anm",     13, 15, -1, -1, DIM_PLAYER_SHOTS },
-    { -1, -1, "pl*.anm",     -1, -1, -1, -1, DIM_NONE },
+    { 20, 59, "pl*.anm",     14, 14, -1, -1, DIM_NONE },       /* the player herself */
+    { 20, 59, "pl*.anm",     13, 15, -1, -1, DIM_PLAYER_SHOTS },
+    { 20, 59, "pl*.anm",     -1, -1, -1, -1, DIM_NONE },
     { 20, 59, "effect.anm",  -1, -1, -1, -1, DIM_EFFECTS },
 };
 
@@ -444,7 +571,8 @@ static const struct GameProfile th20_profile = {
     .classes = th20_classes, .class_count = sizeof th20_classes / sizeof *th20_classes,
     .runner_arg = RUNNER_ARG_ECX, .runner_wrap = 1, .speed_sites_own = 1,
     .frame_ctx_ecx = 1, .frame_flag_value = 2, .runner_return8_ends = 1,
-    .update_only = th20_update_only, .poll_raw = th20_poll_raw, .place_enemy = th20_place_enemy, .mask_minor_player_edges = 1, .trace_state = th20_trace_state,
+    .update_only = th20_update_only, .poll_raw = th20_poll_raw, .queue_enemy_sprites = th20_queue_enemy_sprites,
+    .mask_minor_player_edges = 1, .trace_state = th20_trace_state,
     .install_sites = th20_install_sites,
     .toggles = th20_toggles, .toggle_count = sizeof th20_toggles / sizeof *th20_toggles,
     /* Dimming. The dispatch is "mov eax,[ebp-0x40]; push eax; call [ebp-0x44]; add esp,4"; a

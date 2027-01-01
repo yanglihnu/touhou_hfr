@@ -22,6 +22,111 @@ static void gate_prefix(uintptr_t skip, int reg, int timer) {
 static void gate_block(uintptr_t addr, size_t n, uintptr_t skip, int reg, int timer) {
     STUB_BEGIN(); gate_prefix(skip, reg, timer); ECOPY(addr, n); EJMP(addr + n); site_hook(addr, n);
 }
+
+/* TH10-13 dispatch on EAX. Keep the common shot, animation and timer tail on every tick. */
+static void gate_player_state(uintptr_t addr, uintptr_t tail) {
+    STUB_BEGIN(); E(0x9c, 0x83, 0xf8, 0x01);        /* pushfd; cmp eax,1 */
+    E(0x74, 0x0f);                                  /* alive: dispatch on every tick */
+    E_not_major(); E(0x75, 0x06, 0x9d); EJMP(tail); /* minor non-alive: restore flags and skip */
+    E(0x9d); ECOPY(addr, 7);                         /* popfd; original jump table */
+    site_hook(addr, 7);
+}
+
+static const float player_timer_zero = 0.0f;
+static int g_player_timer_prev_frame;
+
+/* The death and stage-clear scripts (states 2 and 3) test exact integer frames. At a fractional
+   refresh ratio, a sub-stepped timer sampled only on boundaries can skip or repeat those frames.
+   Substitute the speed pointer in ECX for this timer only. EDX already holds its current integer. */
+static void gate_player_state_timer(uintptr_t addr, int reg, uint32_t state_off) {
+    STUB_BEGIN(); ECOPY(addr, 6); E(0x9c);           /* load the native speed pointer; pushfd */
+    E(0x83, 0xb8 | reg); E32(state_off); E(2);       /* cmp [player+state],2 */
+    uint8_t* before_death = g_p; E(0x72, 0);         /* jb: use the native speed pointer */
+    E(0x83, 0xb8 | reg); E32(state_off); E(3);
+    uint8_t* after_clear = g_p; E(0x77, 0);          /* ja: use the native speed pointer */
+    E_not_major();
+    E(0xb9); E32((uint32_t)(uintptr_t)&player_timer_zero);
+    E(0x74, 0x0b);                                  /* minor tick: advance by zero */
+    E(0x89, 0x15); E32((uint32_t)(uintptr_t)&g_player_timer_prev_frame);
+    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);    /* boundary: advance by the logical speed */
+    before_death[1] = (uint8_t)(g_p - (before_death + 2));
+    after_clear[1] = (uint8_t)(g_p - (after_clear + 2));
+    E(0x9d); EJMP(addr + 6); site_hook(addr, 6);
+}
+
+/* Gate the player life-state timer across all states (0..4) on frame boundaries:
+   on minor ticks skip the timer tick completely so prev, cur and cur_f hold their
+   boundary values (preserving state 4 deathbomb frame counts, invuln blink timing
+   and native prev!=cur hit-test/slow-motion guards); on boundary ticks record the
+   pre-tick integer for gate_player_death_effect and advance by g_logical. */
+static void gate_player_state_timer_all(uintptr_t addr, uintptr_t skip) {
+    STUB_BEGIN();
+    E(0x9c);                                        /* pushfd */
+    E_not_major();                                  /* cmp dword [g_major],0 */
+    E(0x75, 0x06, 0x9d); EJMP(skip);                /* minor: popfd; jmp skip */
+    E(0x89, 0x15); E32((uint32_t)(uintptr_t)&g_player_timer_prev_frame);
+    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);  /* boundary: advance by logical speed */
+    E(0x9d); EJMP(addr + 6); site_hook(addr, 6);
+}
+
+/* x87 countdown ftol helper (D5): when sub-stepped (g_factor != 1.0f) and st(0) > 0.001f,
+   return (int)(st(0) - 0.001f) + 1 so sub-stepped countdown timers hold each integer N..1
+   for a full logical frame and absorb tiny positive drift near 0. Bit-exact ftol at 60 Hz.
+   Emits 0.001f (0x3a83126f) inline on the stack (zero .rdata dependency for stub emulation).
+   When delta_stack_off > 0, checks signed dword [esp+delta_stack_off] < 0 first (Timer::add)
+   so positive/zero additions continue to use stock truncation. */
+static uint8_t* emit_ftol_countdown_ceil(uintptr_t ftol, int delta_stack_off) {
+    uint8_t* entry = g_p;
+    if (delta_stack_off > 0) {
+        E(0x83, 0x7c, 0x24, (uint8_t)delta_stack_off, 0x00); /* cmp dword [esp+off],0 */
+        EJCC(0x8d, ftol);                                    /* jge ftol (non-negative add) */
+    }
+    E(0x81, 0x3d); E32((uint32_t)(uintptr_t)&g_factor); E32(0x3f800000);
+    EJCC(0x84, ftol);                                        /* je ftol (stock 60 Hz) */
+    E(0x50, 0xd9, 0x14, 0x24);                               /* push eax; fst dword [esp] */
+    E(0x81, 0x3c, 0x24); E32(0x3a83126f);                    /* cmp dword [esp],0.001f */
+    uint8_t* to_ftol = g_p; E(0x7e, 0x00);                   /* jle to_ftol (<= 0.001f) */
+    E(0xc7, 0x04, 0x24); E32(0x3a83126f);                    /* mov dword [esp],0.001f */
+    E(0xd8, 0x24, 0x24);                                     /* fsub dword [esp] */
+    E(0x58);                                                 /* pop eax */
+    ECALL(ftol);
+    E(0x40, 0xc3);                                           /* inc eax; ret */
+    to_ftol[1] = (uint8_t)(g_p - (to_ftol + 2));
+    E(0x58); EJMP(ftol);                                     /* pop eax; jmp ftol */
+    return entry;
+}
+
+static int g_external; /* defined in core/scaler.c */
+
+/* Suppress TH11/TH12/TH13's native 4-step F10 size-cycle while HFR owns VK_F10 and the game
+   is windowed ((window_flags & 0x0c) != 0); leaves native mode-0 fullscreen exit intact (W1).
+   Zero GPRs clobbered; EFLAGS is overwritten by the native `test` at site_va anyway. */
+static void gate_native_f10(uintptr_t site_va, uintptr_t skip_va, uintptr_t wflags_va) {
+    STUB_BEGIN();
+    E(0x83, 0x3d); E32((uint32_t)(uintptr_t)&cfg.size_cycle_key); E(0x79); /* cmp [size_cycle_key],VK_F10 */
+    uint8_t* j1 = g_p; E(0x75, 0x00);                                      /* jne run_native */
+    E(0x83, 0x3d); E32((uint32_t)(uintptr_t)&g_external); E(0x00);         /* cmp [g_external],0 */
+    uint8_t* j2 = g_p; E(0x75, 0x00);                                      /* jne run_native */
+    E(0xf6, 0x05); E32((uint32_t)wflags_va); E(0x0c);                      /* test byte [wflags_va],0x0c */
+    uint8_t* j3 = g_p; E(0x74, 0x00);                                      /* je  run_native (mode 0) */
+    EJMP(skip_va);
+    j1[1] = (uint8_t)(g_p - (j1 + 2));
+    j2[1] = (uint8_t)(g_p - (j2 + 2));
+    j3[1] = (uint8_t)(g_p - (j3 + 2));
+    ECOPY(site_va, 10);                                                    /* test dword [raw_pressed],0x800000 */
+    EJCC(0x84, skip_va);                                                   /* je skip_va */
+    EJMP(site_va + 12);                                                    /* jmp body_va */
+    site_hook(site_va, 12);
+}
+
+/* Keep frame-three drops and particles single-shot during native slow motion. The native
+   prev field can be overwritten by minor ticks, so compare against the last boundary's value. */
+static void gate_player_death_effect(uintptr_t addr, uintptr_t skip) {
+    STUB_BEGIN(); E(0x9c, 0x83, 0x3d); E32((uint32_t)(uintptr_t)&g_player_timer_prev_frame); E(3);
+    E(0x75, 0x06, 0x9d); EJMP(skip);
+    E(0x9d); ECOPY(addr, 7); EJMP(addr + 7); site_hook(addr, 7);
+}
+
 static void gate_callback(uintptr_t addr, size_t n) {
     STUB_BEGIN(); E(0x9c); E_timer_unchanged(R_ECX, 0x5c, 0x60);
     E(0x75, 0x04, 0x9d, 0x31, 0xc0, 0xc3); /* unchanged: restore flags, return 0 */
@@ -133,13 +238,16 @@ static void E_add_count_ecx(unsigned i, const char* name) {
    something than the unmodified game". */
 static unsigned g_site_census_frames;
 static void site_census_report(void) {
-    char line[320]; int n = 0, any = 0;
+    char line[320]; line[0] = 0; int n = 0, any = 0;
     if (!cfg.debug) return;
     unsigned f = g_site_census_frames ? g_site_census_frames : 1;
     for (unsigned i = 0; i < SITE_CENSUS; ++i) if (g_site_census_name[i]) {
         any = 1;
-        n += snprintf(line + n, sizeof line - (size_t)n, "%s%s=%.2f",
-                      n ? " " : "", g_site_census_name[i], (double)g_site_census[i] / f);
+        if (n < (int)sizeof line - 1) {
+            int w = snprintf(line + n, sizeof line - (size_t)n, "%s%s=%.2f",
+                             n ? " " : "", g_site_census_name[i], (double)g_site_census[i] / f);
+            if (w > 0) n += (w < (int)sizeof line - n) ? w : (int)sizeof line - 1 - n;
+        }
         g_site_census[i] = 0;
     }
     if (any) LOG("site census, per game frame over %u frames: %s", g_site_census_frames, line);

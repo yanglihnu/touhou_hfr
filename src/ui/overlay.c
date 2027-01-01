@@ -6,6 +6,75 @@
  */
 
 static char g_ini_path[MAX_PATH];
+static int  g_ui_language = 0;   /* 0=auto, 1=en, 2=zh-cn */
+static int  g_ui_auto_zh  = 0;
+
+static char ui_ascii_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+static int ui_str_starts_ci(const char* s, const char* pre) {
+    while (*pre) { if (!*s || ui_ascii_lower(*s) != ui_ascii_lower(*pre)) return 0; ++s; ++pre; }
+    return 1;
+}
+static int ui_str_eq_ci(const char* a, const char* b) {
+    while (*a && *b) { if (ui_ascii_lower(*a) != ui_ascii_lower(*b)) return 0; ++a; ++b; }
+    return *a == 0 && *b == 0;
+}
+static int ui_str_contains_ci(const char* hay, const char* needle) {
+    if (!hay || !needle || !*needle) return 0;
+    for (const char* p = hay; *p; ++p) if (ui_str_starts_ci(p, needle)) return 1;
+    return 0;
+}
+static int ui_is_th_c_exe(const char* path) {
+    if (!path) return 0;
+    const char* base = path;
+    for (const char* p = path; *p; ++p) if (*p == '\\' || *p == '/') base = p + 1;
+    if (strlen(base) != 9) return 0;
+    return ui_ascii_lower(base[0]) == 't' && ui_ascii_lower(base[1]) == 'h' &&
+           base[2] >= '0' && base[2] <= '9' && base[3] >= '0' && base[3] <= '9' &&
+           ui_ascii_lower(base[4]) == 'c' && base[5] == '.' &&
+           ui_ascii_lower(base[6]) == 'e' && ui_ascii_lower(base[7]) == 'x' && ui_ascii_lower(base[8]) == 'e';
+}
+static int ui_parse_language(const char* raw) {
+    char buf[32];
+    if (!raw) return 0;
+    size_t n = 0;
+    while (*raw == ' ' || *raw == '\t') ++raw;
+    while (*raw && *raw != ';' && *raw != '#' && n + 1 < sizeof buf) buf[n++] = *raw++;
+    while (n > 0 && (buf[n - 1] == ' ' || buf[n - 1] == '\t' || buf[n - 1] == '\r' || buf[n - 1] == '\n')) --n;
+    buf[n] = 0;
+    if (!buf[0] || ui_str_eq_ci(buf, "auto") || !strcmp(buf, "0")) return 0;
+    if (ui_str_eq_ci(buf, "en") || ui_str_eq_ci(buf, "english") || ui_str_starts_ci(buf, "en-") || ui_str_starts_ci(buf, "en_") || !strcmp(buf, "1")) return 1;
+    if (ui_str_starts_ci(buf, "zh") || ui_str_starts_ci(buf, "cn") || ui_str_eq_ci(buf, "chs") || ui_str_eq_ci(buf, "chinese") || !strcmp(buf, "2")) return 2;
+    return 0;
+}
+static const char* ui_language_ini_name(int lang) {
+    return lang == 1 ? "en" : (lang == 2 ? "zh-cn" : "auto");
+}
+static int ui_detect_auto_zh(void) {
+    char env[64];
+    DWORD n = GetEnvironmentVariableA("TOUHOU_HFR_LANG", env, (DWORD)sizeof env);
+    if (n > 0 && n < sizeof env) {
+        const char* p = env;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (ui_str_starts_ci(p, "zh") || ui_str_starts_ci(p, "cn")) return 1;
+        if (ui_str_starts_ci(p, "en")) return 0;
+    }
+    const char* cmd = GetCommandLineA();
+    if (cmd && (ui_str_contains_ci(cmd, "--hfr-zh-hans") || ui_str_contains_ci(cmd, "zh-hans") ||
+                ui_str_contains_ci(cmd, "zh_hans") || ui_str_contains_ci(cmd, "zh-cn") || ui_str_contains_ci(cmd, "zh_cn")))
+        return 1;
+    char exe[MAX_PATH];
+    DWORD en = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
+    if (en > 0 && en < sizeof exe) {
+        if (ui_is_th_c_exe(exe)) return 1;
+        const char* base = exe;
+        for (const char* p = exe; *p; ++p) if (*p == '\\' || *p == '/') base = p + 1;
+        if (ui_str_contains_ci(base, "zh-hans") || ui_str_contains_ci(base, "zh_hans")) return 1;
+    }
+    return 0;
+}
+static int ui_effective_zh(void) {
+    return g_ui_language == 2 || (g_ui_language == 0 && g_ui_auto_zh);
+}
 
 /* Changes that touch Direct3D resources or the tick schedule are queued here and applied by
    the frame hook. The menu draws inside the scaler's scene, with the back buffer bound, so
@@ -83,10 +152,12 @@ int hfr_ui_get(int id) {
        reads and writes. Both are read-only answers about the profile, so the menu greys them
        out and the setters below refuse them however they are asked. */
     case UI_SUBSTEP_AVAILABLE:  return ui_fixed_logic() ? ui_has_class("projectiles") : ui_sub_count() != 0;
-    case UI_SUBTICK_AVAILABLE:  return ui_fixed_logic() ? ui_has_class("player") : (g_game && g_game->addr.poll_input && g_game->addr.game_input);
+    case UI_SUBTICK_AVAILABLE:  return ui_fixed_logic() ? ui_has_class("player") : (g_game && (g_game->addr.poll_input || g_game->poll_raw) && g_game->addr.game_input);
     case UI_SHARPEN:            return cfg.sharpen;
     case UI_SHARPEN_STRENGTH:   return cfg.sharpen_strength;
     case UI_CURSOR:             return cfg.cursor;
+    case UI_LANGUAGE:           return g_ui_language;
+    case UI_EFFECTIVE_ZH:       return ui_effective_zh();
     default:                    return 0;
     }
 }
@@ -105,6 +176,7 @@ void hfr_ui_set(int id, int value) {
         break;
     case UI_SHARPEN_STRENGTH: cfg.sharpen_strength = value < 0 ? 0 : (value > 100 ? 100 : value); break;
     case UI_CURSOR:          cfg.cursor = value < 0 ? 0 : (value > 2 ? 2 : value); break;
+    case UI_LANGUAGE:        g_ui_language = value < 0 ? 0 : (value > 2 ? 2 : value); break;
     case UI_RESIZABLE:       cfg.resizable = !!value; break;
     case UI_WINDOW_SCALE:
         cfg.window_scale = value < -1 ? -1 : (value > 800 ? 800 : value);
@@ -112,7 +184,7 @@ void hfr_ui_set(int id, int value) {
         break;
     case UI_SNAP_ASPECT:     cfg.snap_aspect = !!value; break;
     case UI_FULLSCREEN_MODE: cfg.fullscreen_mode = !!value; break;
-    case UI_VSYNC:           cfg.vsync = !!value; g_pending_chain = 1; break;
+    case UI_VSYNC:           cfg.vsync = !!value; g_vsync_effective = 1; g_next = 0; g_pending_chain = 1; break;
     case UI_FPS:             cfg.fps = value < 0 ? 0 : (value > 1000 ? 1000 : value); g_pending_rate = 1; break;
     case UI_SUBSTEP:
         if (ui_fixed_logic()) {
@@ -129,12 +201,14 @@ void hfr_ui_set(int id, int value) {
     case UI_GAME_SPEED:      set_game_speed(value); break;
     case UI_SPEED_KEYS:      cfg.speed_keys = !!value; break;
     case UI_ENEMY_INTERP:    cfg.enemy_interp = !!value; break;
-    case UI_DEBUG:           cfg.debug = !!value; break;
+    case UI_DEBUG:           cfg.debug = !!value; dim_update_flush_flag(); break;
     case UI_DIM_BACKGROUND: case UI_DIM_ITEMS: case UI_DIM_EFFECTS: case UI_DIM_SPECIAL: case UI_DIM_PLAYER_SHOTS:
-        cfg.dim[id - UI_DIM_BACKGROUND] = value < 0 ? 0 : (value > 100 ? 100 : value); break;
+        cfg.dim[id - UI_DIM_BACKGROUND] = value < 0 ? 0 : (value > 100 ? 100 : value);
+        dim_update_flush_flag();
+        break;
     case UI_MAX_FRAME_LATENCY:
         cfg.max_frame_latency = value < 0 ? 0 : (value > 16 ? 16 : value);
-        if (g_using_ex && g_dev && cfg.max_frame_latency > 0) {
+        if (g_using_ex && g_dev) {
             IDirect3DDevice9Ex* ex = (IDirect3DDevice9Ex*)g_dev;
             ex->lpVtbl->SetMaximumFrameLatency(ex, (UINT)cfg.max_frame_latency);
         }
@@ -165,7 +239,10 @@ int         hfr_ui_system_count(void) { return ui_sub_count(); }
 const char* hfr_ui_system_name(int i) { int k = ui_sub_class(i); return k < 0 ? "" : g_classes[k].name; }
 int         hfr_ui_system_get(int i) { int k = ui_sub_class(i); return k < 0 ? 0 : g_sub_enabled[k]; }
 void        hfr_ui_system_set(int i, int v) { int k = ui_sub_class(i); if (k >= 0) g_sub_enabled[k] = !!v; }
-const char* hfr_ui_present_path(void) { return g_own_present ? "own swap chain" : "the game's swap chain"; }
+const char* hfr_ui_present_path(void) {
+    if (ui_effective_zh()) return g_own_present ? "独立交换链" : "游戏自身交换链";
+    return g_own_present ? "own swap chain" : "the game's swap chain";
+}
 /* A stage in progress is recording a replay, and the recording carries the simulation
    settings; changing them part way through would describe the run incorrectly. */
 int hfr_ui_simulation_patched(void) {
@@ -211,6 +288,7 @@ void hfr_ui_save(void) {
     WritePrivateProfileStringA("video", "sharpen", cfg.sharpen_name, g_ini_path);
     ini_put_int("video", "sharpen_strength", cfg.sharpen_strength);
     ini_put_int("video", "cursor", cfg.cursor);
+    WritePrivateProfileStringA("video", "language", ui_language_ini_name(g_ui_language), g_ini_path);
     ini_put_int("video", "resizable", cfg.resizable);
     ini_put_int("video", "window_scale", cfg.window_scale);
     ini_put_int("video", "snap_aspect", cfg.snap_aspect);
@@ -243,16 +321,27 @@ void hfr_ui_save(void) {
     LOG("menu: settings written to %s", g_ini_path);
 }
 void hfr_ui_status(char* buf, int len) {
-    snprintf(buf, (size_t)len, "%s   %d x %d window   %d Hz logic / %d Hz present",
-             g_game ? g_game->identity->name : "no game", g_out_w, g_out_h, g_logic_rate, g_refresh);
+    if (ui_effective_zh())
+        snprintf(buf, (size_t)len, "%s   %d x %d 窗口   %d Hz 逻辑 / %d Hz 呈现",
+                 g_game ? g_game->identity->name : "未识别游戏", g_out_w, g_out_h, g_logic_rate, g_refresh);
+    else
+        snprintf(buf, (size_t)len, "%s   %d x %d window   %d Hz logic / %d Hz present",
+                 g_game ? g_game->identity->name : "no game", g_out_w, g_out_h, g_logic_rate, g_refresh);
 }
 /* What the current settings actually produce, which is more use than the settings alone. */
-void hfr_ui_rate_info(char* buf, int len) { snprintf(buf, (size_t)len, "%d ticks/s", g_logic_rate); }
+void hfr_ui_rate_info(char* buf, int len) {
+    snprintf(buf, (size_t)len, ui_effective_zh() ? "%d 刻/秒" : "%d ticks/s", g_logic_rate);
+}
 void hfr_ui_scale_info(char* buf, int len) {
     struct ScaleRect r = scale_rect(g_native_w, g_native_h, g_out_w, g_out_h, cfg.scaling);
     double sx = g_native_w > 0 ? (double)r.w / g_native_w : 0.0;
     int bars_x = g_out_w - r.w, bars_y = g_out_h - r.h;
-    if (bars_x || bars_y)
+    if (ui_effective_zh()) {
+        if (bars_x || bars_y)
+            snprintf(buf, (size_t)len, "%dx%d 游戏画面 (%.3gx 缩放，黑边 %d x %d)", g_native_w, g_native_h, sx, bars_x, bars_y);
+        else
+            snprintf(buf, (size_t)len, "%dx%d 游戏画面 (%.3gx 缩放，铺满窗口)", g_native_w, g_native_h, sx);
+    } else if (bars_x || bars_y)
         snprintf(buf, (size_t)len, "%dx%d game image at %.3gx, %d x %d of black bars", g_native_w, g_native_h, sx, bars_x, bars_y);
     else
         snprintf(buf, (size_t)len, "%dx%d game image at %.3gx, filling the window", g_native_w, g_native_h, sx);

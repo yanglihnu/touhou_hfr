@@ -166,6 +166,11 @@ struct GameProfile {
         uintptr_t dispatch; unsigned char dispatch_len, node_reg; uint32_t prio_off;
         uintptr_t flush_fn; unsigned char flush_reg; uintptr_t flush_this;
         uintptr_t vm_draw; unsigned char vm_draw_len, vm_reg; uint32_t vm_anm_off, vm_layer_off, vm_script_off;
+        /* Parent-VM link inside an AnmVm (0 = none): when a child VM is not directly queued
+           in the sprite-offset table, interpolation walks up +vm_parent_off (up to 8 levels,
+           stopping if +vm_parent_flags_off has vm_ignore_parent_pos_mask set) and offsets
+           the matched ancestor's registered anchor around the child's draw. */
+        uint32_t vm_parent_off, vm_parent_flags_off, vm_ignore_parent_pos_mask;
         /* TH15: the VM holds its ANM's slot index at +vm_slot_off instead of a pointer; the loaded
            records are an array of anm_slots pointers at anm_manager+anm_table_off. */
         uint32_t vm_slot_off, anm_table_off, anm_slots;
@@ -195,15 +200,16 @@ struct GameProfile {
     /* Replay state for an engine whose replay manager is not the TH10-15 one: non-zero while a
        replay is being played back. NULL with no addr.replay_manager: never. */
     int (*replay_playing)(void);
+    uint32_t replay_revision;    /* 0 uses the original HFRM simulation revision */
     /* Sub-tick input for an engine whose polling routine cannot be called the TH10-15 way (a
        `this`, or more state than layout.input_size can put back): poll the devices now, leave
        every piece of the game's own input state as it was found, return the raw input word.
        Replaces addr.poll_input. */
     uint32_t (*poll_raw)(void);
-    void (*place_enemy)(uint8_t* enemy, uint8_t* anm, uint32_t flags, const float* position);
-    /* Optional, and called from the same place: a game's own once-a-frame things whose sprites
-       should be drawn between their frame positions. `capture` is true on the frame boundary. */
-    void (*place_options)(uint8_t* anm, float alpha, int capture);
+    /* Register the sprites that follow this enemy's motion for the next draw. */
+    void (*queue_enemy_sprites)(uint8_t* enemy, uint8_t* anm, const float delta[3]);
+    /* Optional smoothing for options that step once per frame. Capture on the frame boundary. */
+    void (*queue_option_sprites)(uint8_t* anm, float alpha, int capture);
     /* Debug only, for the replay-desync trace: a per-frame fingerprint of the systems the trace
        cannot see from the player alone. The player is deterministic given the recorded inputs, so
        two playbacks agreeing on it says nothing; the bullets and the enemies are where a replay

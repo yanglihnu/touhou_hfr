@@ -23,7 +23,7 @@ expected_hash = digest
 pe = pefile.PE(data=data)
 image_size = int(re.search(r"\.image_size = (0x[0-9a-f]+)", source)[1], 16)
 assert pe.FILE_HEADER.Machine == 0x8664 and pe.OPTIONAL_HEADER.SizeOfImage == image_size
-table = re.split(r"_signatures\[\] = \{", source, 1)[1].split("};", 1)[0]
+table = re.split(r"_signatures\[\] = \{", source, maxsplit=1)[1].split("};", 1)[0]
 count = 0
 for rva, size, values in re.findall(r"\{(0x[0-9a-f]+), (\d+), \{([^}]+)\}\}", table):
     frozen = bytes(int(x.strip(), 16) for x in values.split(","))

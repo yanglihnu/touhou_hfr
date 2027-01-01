@@ -7,9 +7,9 @@ and the player, bullets and shots move — that many times a second, while game 
 Also: a resizable window, borderless fullscreen, pixel-art upscaling filters, optional dimming
 of backgrounds and effects, and an in-game settings menu on **F11**.
 
-No game file is modified. You add four files to the game's folder and delete them to uninstall.
+Install the patch by copying the files below into the game's folder. Remove those files to uninstall.
 
-**[Download the latest release](https://github.com/vittorioromeo/th12_hfr/releases)** · [Changelog](CHANGELOG.md)
+**[Download the latest release](https://github.com/vittorioromeo/th12_hfr/releases)** · [Changelog](CHANGELOG.md) · **[简体中文说明与汉化启动配置 (README_ZH.md)](README_ZH.md)**
 
 | [![Touhou HFR — v0.4 showcase](https://img.youtube.com/vi/EmfJLZxlHZI/hqdefault.jpg)](https://www.youtube.com/watch?v=EmfJLZxlHZI) | [![Touhou HFR — High Framerate and Refresh Rate Patch](https://img.youtube.com/vi/H7FcMXPgPFQ/hqdefault.jpg)](https://www.youtube.com/watch?v=H7FcMXPgPFQ) |
 | :---: | :---: |
@@ -20,6 +20,7 @@ No game file is modified. You add four files to the game's folder and delete the
 
 | Game | Version | Executables | State |
 | --- | --- | --- | --- |
+| Touhou 7 — Perfect Cherry Blossom | v1.00b | `th07.exe` | supported — [notes](#perfect-cherry-blossom) |
 | Touhou 8 — Imperishable Night | v1.00d | `th08.exe` | supported, new — [notes](#imperishable-night) |
 | Touhou 10 — Mountain of Faith | v1.00a | `th10.exe`, `th10e.exe` | supported |
 | Touhou 11 — Subterranean Animism | v1.00a | `th11.exe`, `th11e.exe` | supported |
@@ -29,8 +30,8 @@ No game file is modified. You add four files to the game's folder and delete the
 | Touhou 15 — Legacy of Lunatic Kingdom | v1.00b | `th15.exe` | supported, new — [notes](#touhou-14-and-15) |
 | Touhou 16 — Hidden Star in Four Seasons | v1.00a | `th16.exe` | supported, new — [notes](#touhou-16) |
 | Touhou 18 — Unconnected Marketeers | v1.00a | `th18.exe` | supported, new — [notes](#touhou-18) |
-| Touhou 20 — Fossilized Wonders | v1.00c (Steam) | `th20.exe` | supported, new — [notes](#touhou-20) |
-| Touhou Koumakyou: New Classic | release build and the Steam update of 2026-09-25 ([notes](docs/games/TH06NC_DEVNOTES.md#24-the-steam-update-of-2026-09-25)) | `th06nc.exe` | experimental — [notes](#new-classic) |
+| Touhou 20 — Fossilized Wonders | v1.00c (Steam) | `th20.exe` | supported, including Simplified Chinese — [notes](#touhou-20) |
+| Touhou Koumakyou: New Classic | release build, September Steam update, and Steam build 27438036 ([notes](docs/games/TH06NC_DEVNOTES.md#25-steam-build-27438036)) | `th06nc.exe` | experimental — [notes](#new-classic) |
 
 - Requires Windows and a display above 60 Hz. On a 60 Hz display the patch does nothing.
 - Steam releases of TH10–13 are supported. **Start them from Steam**: the Steam executable is
@@ -48,17 +49,25 @@ Close the game, extract the release, and copy these next to the game's executabl
 dinput8.dll
 touhou_hfr.dll
 touhou_hfr.exe
+touhou_hfr_cn.exe
 touhou_hfr.ini
 ```
 
-Start the game as usual; `dinput8.dll` loads the patch. `touhou_hfr.exe` is an alternative
-launcher (not for Steam copies). The same four files work for every game. With several games
-in one folder, set `[launcher] exe=th12.exe` or pass the name to `touhou_hfr.exe`.
+`dinput8.dll` loads the patch when you start the game normally. Use `touhou_hfr.exe` for the
+original Japanese release or `touhou_hfr_cn.exe` for Simplified Chinese setups — covering
+**thcrap** (any layout/profile), **standalone Chinese** (`thXXc.exe`, custom loaders, `.dat`
+translations, Steam TH20), and **official Chinese** (TH06 New Classic x64, Steam/direct), while
+automatically switching the in-game **F11** menu to Simplified Chinese. For portable guided setup
+(`setup_cn.bat` / `install_cn.ps1` with relative paths and `-LaunchMode auto|thcrap|standalone|official`),
+the Chinese-commented INI template (`touhou_hfr_cn.ini`), and per-scenario instructions, see
+**[README_ZH.md](README_ZH.md)**.
+With several games in one folder, set the executable for the desired launcher under `[launcher]`
+or pass its name as an argument.
 
 The `shaders/` folder is optional: the bundled filters are built into the DLL, and the folder is
 only for adding your own `.hlsl` filters.
 
-**Uninstall:** delete the four files.
+**Uninstall:** delete the files listed above.
 
 **New Classic** is 64-bit and uses different files. Put these in the folder containing
 `th06nc.exe` and start the game from Steam:
@@ -124,7 +133,20 @@ Edit `touhou_hfr.ini` beside the game and restart; every setting is commented in
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `exe` | empty | Which executable `touhou_hfr.exe` starts; empty detects a supported game, preferring the English build. **INI only** |
+| `exe` | empty | Select the executable for `touhou_hfr.exe`. Automatic selection prefers a supported Japanese executable and falls back to a supported English executable. |
+| `cn_exe` | empty | Select a localized/official executable, standalone Chinese loader, or shortcut for `touhou_hfr_cn.exe`. Automatic selection detects `thXXc.exe` / verified Chinese EXEs, TH06 New Classic x64, Steam TH20, or local `thcrap`. |
+| `thcrap_dir` | empty (auto) | thcrap root (or `bin/` folder) for localized launches. Accepts a relative path (recommended for portability) or absolute path; when empty, probes `.\thcrap`, `..\thcrap`, and `..\..\thcrap`. |
+| `thcrap_profile` | empty | Optional thcrap config name under `<thcrap_dir>\config\` (with or without `.js`, e.g. `zh-hans`). When empty, auto-detects local `thXX (*).exe` shortcuts, standard Chinese stacks, or any Chinese `.js` config in `config\`. |
+
+The Simplified Chinese path supports all three ecosystems without hardcoded absolute paths:
+**thcrap** (both `bin\thcrap_loader.exe` and root `thcrap_loader.exe`, arbitrary Chinese `.js`
+profiles), **standalone Chinese** (`thXXc.exe` localization kernel, custom wrapper loaders,
+verified direct/`.dat`-translated EXEs, and Steam TH20 `--hfr-zh-hans`), and **official Chinese**
+(TH06 New Classic x64, Steam DRM launches via `dinput8.dll` + `language=zh-cn`, and direct EXEs).
+`touhou_hfr_cn.exe` sets `TOUHOU_HFR_LANG=zh-CN` and `touhou_hfr.exe` sets `TOUHOU_HFR_LANG=en`;
+both accept `--resolve` to print the selected route. See [README_ZH.md](README_ZH.md) for
+`setup_cn.bat` / `install_cn.ps1` (`-LaunchMode auto|thcrap|standalone|official`, `-ChineseExe`)
+and `touhou_hfr_cn.ini`.
 
 ### `[hfr]` — timing
 
@@ -147,6 +169,7 @@ Edit `touhou_hfr.ini` beside the game and restart; every setting is commented in
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `scaling` | `1` | `0` stretch to fill, `1` fit with letterboxing, `2` whole-number scale only |
+| `language` | `auto` | In-game **F11** menu language: `auto` follows the launcher/localization environment (`touhou_hfr_cn.exe`, `--hfr-zh-hans`, `thXXc.exe`, or `thcrap` `zh-hans`), `en` English, `zh-cn` Simplified Chinese. Also switchable live in the F11 menu |
 | `filter` | `sharp-bilinear` | `nearest`, `bilinear`, `sharp-bilinear`, `mmpx`, `xbr-lv2`, `super-xbr`, `scalefx`, or any `.hlsl` in `shaders/` |
 | `sharpen` | `none` | Sharpening over the finished picture: `none`, `cas`, `unsharp-mask` |
 | `sharpen_strength` | `50` | 0–100 |
@@ -185,7 +208,7 @@ Shown in the F11 menu under the dimming sliders, on that game only.
 
 Both are visual only: grazing, its score, the item slow-down and replays are unchanged.
 
-### `[fixed60]` — Imperishable Night and New Classic
+### `[fixed60]` — Perfect Cherry Blossom, Imperishable Night and New Classic
 
 For the two games built on a 60 Hz simulation. `[hfr] fps` and `vsync` still set the
 presentation rate. On TH08, `[hfr] substep` and `subtick_input` switch its sub-stepping as on the
@@ -194,10 +217,10 @@ other games and `subtick`/`substep` below are not read; `[hfr] enemy_interp` is 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `interpolate` | `1` | Smooth sprite position, rotation and scale between 60 Hz frames |
-| `predict` | `1` | TH08 only. Extrapolate the playfield and draw the player from live input instead of showing them up to a frame late ([details](#imperishable-night)). Does not change game state |
+| `predict` | `1` | TH07 and TH08. Extrapolate the playfield and draw the player from live input instead of showing them up to a frame late ([details](#imperishable-night)). Does not change game state |
 | `subtick` | `0` | New Classic only. Sub-tick player movement. Not replay-safe |
 | `substep` | `0` | New Classic only. Sub-stepped enemy bullets and lasers. Experimental, not replay-safe |
-| `d3d9ex` | `0` | TH08 only. Direct3D 9Ex through the Direct3D 8 bridge. **INI only, restart**; unconfirmed on Windows |
+| `d3d9ex` | `0` | TH07 and TH08. Direct3D 9Ex through the Direct3D 8 bridge. **INI only, restart**; unconfirmed on Windows |
 | `vsync` | `0` | New Classic only. D3D11 vsync |
 | `diag_seconds` | `0` | New Classic only. Diagnostic: log the draw and update lists for N seconds, then quit |
 
@@ -210,7 +233,7 @@ sub-stepping off for a system, never on for one the game's profile keeps at 60 H
 | --- | --- | --- |
 | [THRotator](https://github.com/massanoori/THRotator) | Yes, TH10–13 | Nothing. It takes over the picture (scaling, filters, window); this patch keeps timing, and F11 still works |
 | [thprac](https://github.com/touhouworldcup/thprac) | Yes, TH10–13 | Untick *Use VsyncPatch* and *Use OpenInputLagPatch* in its launcher. Keep `internal_scale=1` |
-| [thcrap](https://github.com/thpatch/thcrap) | Yes, TH08 and TH10–13 | Decline vpatch when thcrap offers it. For thcrap's own Direct3D extras (translation notes) on TH10–13, set `d3d9ex=0` |
+| [thcrap](https://github.com/thpatch/thcrap) | Yes, TH08, TH10–13, and the [TH20 Simplified Chinese Steam setup](#touhou-20) | Decline vpatch when thcrap offers it. For thcrap's own Direct3D extras (translation notes) on TH10–13, set `d3d9ex=0` |
 | vpatch, OpenInputLagPatch | No | Remove them; this patch replaces them |
 | Direct3D 9 wrappers (PivotDX9 etc.) | Partly | Scaling and borderless fullscreen are left to the wrapper |
 
@@ -278,9 +301,34 @@ that carry their recording rate and per-tick input; dimming and the video path. 
 and the stage background still move in 60 Hz steps.
 
 It is the first supported game whose executable is relocatable, which the patch now handles.
-New in this build, with little play time so far — please report what you see. Not
-covered: English patches, thprac and thcrap (untested), the game's own screenshots when
-scaling is on, and internal-resolution sprite snapping.
+
+On Steam build `19424574`, install HFR and prepare the localized files from the
+2025-09-06 standalone Simplified Chinese ZIP with Python 3.11 or later.
+
+```powershell
+.\install.ps1 -GameDirectory "<SteamLibrary>\steamapps\common\th20"
+python .\tools\prepare_th20_zh_hans.py "path\to\the localization.zip" "<SteamLibrary>\steamapps\common\th20"
+```
+
+In the release archive the preparation script is under `source\tools`. Open
+`touhou_hfr_cn.exe` in the game directory for Simplified Chinese with HFR, or use Steam's
+Play button for the stock language with HFR. The Chinese launcher starts TH20 through Steam
+and loads the prepared translation after the game has started. F11 opens the HFR settings.
+
+English patches and thprac still need testing. Game screenshots with scaling and
+internal-resolution sprite snapping remain open.
+
+## Perfect Cherry Blossom
+
+The Japanese **TH07 v1.00b** keeps its native **60 Hz** update chain and replay files.
+The patch draws at the selected presentation rate and smooths the player, enemies,
+projectiles, items, UI and stage camera. With `[fixed60] predict` enabled, it also reads
+live movement input to position the drawn player and options between native updates.
+Collision, grazing, shooting and replay input follow the native update chain.
+
+The Direct3D 8 bridge enables F10 window sizing, the F11 menu, filters and dimming.
+Use the HFR launcher or the original executable with the HFR input proxy.
+See [TH07 development notes](docs/games/TH07_DEVNOTES.md) for the timing and replay checks.
 
 ## Imperishable Night
 
@@ -353,7 +401,7 @@ and the shared runtime, Anthropic's Claude from the scaler onward. Commits name 
 | --- | --- | --- | --- |
 | [Dear ImGui](https://github.com/ocornut/imgui) 1.91.8 | Omar Cornut | MIT | the F11 menu (`third_party/imgui`) |
 | [MinHook](https://github.com/TsudaKageyu/minhook) | Tsuda Kageyu | BSD-2-Clause | function hooks in the x64 runtime (`third_party/minhook`) |
-| [d3d8to9](https://github.com/crosire/d3d8to9) | Patrick Mours | BSD-2-Clause | Direct3D 8 to 9 translation for TH08 (`third_party/d3d8to9`) |
+| [d3d8to9](https://github.com/crosire/d3d8to9) | Patrick Mours | BSD-2-Clause | Direct3D 8 to 9 translation for TH07 and TH08 (`third_party/d3d8to9`) |
 | MMPX | Morgan McGuire and Mara Gagiu; slang port by hunterk | MIT | `shaders/mmpx.hlsl` |
 | xBR-lv2, Super-xBR | Hyllian | MIT | `shaders/xbr-lv2.hlsl`, `shaders/super-xbr.hlsl` |
 | ScaleFX | Sp00kyFox | MIT | `shaders/scalefx.hlsl` |

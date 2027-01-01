@@ -4,11 +4,13 @@
    USER payload: magic[4], u16 schema, u16 game, u32 simulation revision,
    u32 flags (substep=1, subtick_input=2, fixed_substep=4), u32 node mask, u32 logic rate.
    fixed_substep is TH08's projectile switch; no other game sets it. */
-#define HFR_SIMULATION_REVISION 1
 #define HFR_META_CHUNK_TYPE 0x4a
 struct ReplaySettings { uint32_t flags, nodes, rate; };
 static struct ReplaySettings g_replay_settings, g_saved_settings;
 static int g_replay_metadata, g_settings_active;
+static uint32_t replay_simulation_revision(void) {
+    return g_game->replay_revision ? g_game->replay_revision : 1;
+}
 static struct ReplaySettings current_settings(void) {
     struct ReplaySettings s={(cfg.substep?1u:0u)|(cfg.subtick_input?2u:0u)|(cfg.fixed_substep?4u:0u),0,(uint32_t)g_logic_rate};
     for(size_t i=0;i<g_class_count;++i) if(g_sub_enabled[i]) s.nodes|=1u<<i;
@@ -24,7 +26,7 @@ static void restore_replay_settings(void) {
 static void replay_write_metadata(uint8_t out[36]) {
     memset(out,0,36);memcpy(out,"USER",4);uint32_t size=36;memcpy(out+4,&size,4);out[8]=HFR_META_CHUNK_TYPE;
     memcpy(out+12,"HFRM",4);uint16_t schema=1,game=(uint16_t)g_game->identity->id;
-    uint32_t revision=HFR_SIMULATION_REVISION;struct ReplaySettings settings=current_settings();
+    uint32_t revision=replay_simulation_revision();struct ReplaySettings settings=current_settings();
     memcpy(out+16,&schema,2);memcpy(out+18,&game,2);memcpy(out+20,&revision,4);
     memcpy(out+24,&settings.flags,4);memcpy(out+28,&settings.nodes,4);memcpy(out+32,&settings.rate,4);
 }
@@ -33,7 +35,7 @@ static int replay_parse_metadata(const uint8_t* p,uint32_t size) {
     uint16_t schema,game;uint32_t revision;struct ReplaySettings settings;
     memcpy(&schema,p+16,2);memcpy(&game,p+18,2);memcpy(&revision,p+20,4);
     memcpy(&settings.flags,p+24,4);memcpy(&settings.nodes,p+28,4);memcpy(&settings.rate,p+32,4);
-    if(schema!=1 || game!=g_game->identity->id || revision!=HFR_SIMULATION_REVISION ||
+    if(schema!=1 || game!=g_game->identity->id || revision!=replay_simulation_revision() ||
         (settings.flags&~7u) || (g_class_count<32 && (settings.nodes>>g_class_count)) ||
         settings.rate<60 || settings.rate>1000 || (!(settings.flags&1) && settings.rate!=60))return -1;
     g_replay_settings=settings;return 1;
@@ -45,7 +47,7 @@ static void replay_check(void) {
     if (playing != g_replay_playing) {
         if(playing && g_replay_metadata==1) {
             g_saved_settings=current_settings();apply_settings(g_replay_settings);g_settings_active=1;
-            LOG("Applied recorded simulation settings (revision %u)",HFR_SIMULATION_REVISION);
+            LOG("Applied recorded simulation settings (revision %u)",replay_simulation_revision());
         } else if(!playing) restore_replay_settings();
         g_replay_playing = playing;
         /* A replay with no recorded rate is a stock replay, so playback drops to 60 and runs the
@@ -55,11 +57,17 @@ static void replay_check(void) {
            current rate instead, which is what makes that test say something; a replay that recorded its
            rate above 60 still plays at it, so a recording and its playback can be traced side by side;
            one recorded at 60, where nothing was stepped, is treated like a stock one. */
-        int want = playing ? (g_replay_rate ? g_replay_rate : 60) : g_refresh;
-        if (playing && cfg.replay_trace && g_replay_rate <= 60) want = g_logic_rate;
-        if (cfg.fps > 0 && !playing) want = cfg.fps;
-        LOG("replay playback %s -> logic rate %d", playing ? "started" : "ended", want);
-        set_logic_rate(want);
+        if (playing) {
+            int want = g_replay_rate ? g_replay_rate : 60;
+            if (cfg.replay_trace && g_replay_rate <= 60) want = g_logic_rate;
+            if (!g_class_count) want = 60;
+            LOG("replay playback started -> logic rate %d", want);
+            set_logic_rate(want);
+        } else {
+            int refresh = cfg.fps > 0 ? cfg.fps : g_refresh;
+            recompute_rate(refresh);
+            LOG("replay playback ended -> logic rate %d", g_logic_rate);
+        }
     }
 }
 
@@ -93,10 +101,26 @@ static int replay_stage_recorded(uint8_t* rm, int s) {
     return rm && s < 8 && *(uint32_t*)(rm + g_game->layout.replay_stages + s * 4);
 }
 static uint8_t* replay_build_extension(uint32_t* out_size) {
-    size_t cap=128;uint8_t* rm=g_game->addr.replay_manager?G_REPLAY_MANAGER:NULL;
-    if(cfg.subtick_input) for(int i=0;i<HFR_STAGES;++i) {
-        if(g_rec[i].failed || g_rec[i].n>3600000 || (g_rec[i].n && !g_rec[i].d))return NULL;
-        cap+=12+2*(size_t)g_rec[i].n;
+    /* Exact 2-pass sizing avoids worst-case ~115 MB allocations in 32-bit address space. */
+    size_t cap = 128; uint8_t* rm = g_game->addr.replay_manager ? G_REPLAY_MANAGER : NULL;
+    if (cfg.subtick_input) {
+        for (int i = 0; i < HFR_STAGES; ++i)
+            if (g_rec[i].failed || g_rec[i].n > 3600000 || (g_rec[i].n && !g_rec[i].d)) return NULL;
+        if (cfg.substep && g_logic_rate != 60) {
+            size_t rle_bytes = 0; int stages = 0;
+            for (int s = 0; s < HFR_STAGES; ++s) {
+                if (!replay_stage_recorded(rm, s)) continue;
+                uint32_t pairs = 0;
+                for (uint32_t i = 0; i < g_rec[s].n;) {
+                    uint8_t v = g_rec[s].d[i]; uint32_t j = i + 1;
+                    while (j < g_rec[s].n && g_rec[s].d[j] == v && j - i < 255) ++j;
+                    ++pairs; i = j;
+                }
+                rle_bytes += 12 + 2 * (size_t)pairs;
+                ++stages;
+            }
+            if (stages) cap += 24 + rle_bytes + 4;
+        }
     }
     uint8_t* out=calloc(1,cap);if(!out)return NULL;
     /* " speed=changed": some stage in this replay was played at a game speed other than 100%.
@@ -151,7 +175,7 @@ static void replay_write_sidecar_path(const char* path, const char* name) {
         DWORD written = 0;
         int ok = WriteFile(h, extension, size, &written, NULL) && written == size;
         CloseHandle(h);
-        if (ok) LOG("Replay sidecar written: %s.hfr, rate %d, simulation %u, %u bytes", name ? name : path, g_logic_rate, HFR_SIMULATION_REVISION, size);
+        if (ok) LOG("Replay sidecar written: %s.hfr, rate %d, simulation %u, %u bytes", name ? name : path, g_logic_rate, replay_simulation_revision(), size);
         else { DeleteFileA(sidecar); LOG("Replay sidecar write failed; partial sidecar removed"); }
     } else LOG("Cannot create replay sidecar: %s", sidecar);
     free(extension);
@@ -163,7 +187,7 @@ static void replay_append_chunk_path(const char* path, const char* name) {
     if(h!=INVALID_HANDLE_VALUE) {
         DWORD start=SetFilePointer(h,0,NULL,FILE_END),written=0;
         if(start!=INVALID_SET_FILE_POINTER && WriteFile(h,extension,size,&written,NULL) && written==size)
-            LOG("Replay extension written: %s, rate %d, simulation %u, %u bytes",name,g_logic_rate,HFR_SIMULATION_REVISION,size);
+            LOG("Replay extension written: %s, rate %d, simulation %u, %u bytes",name,g_logic_rate,replay_simulation_revision(),size);
         else {
             if(start!=INVALID_SET_FILE_POINTER){SetFilePointer(h,start,NULL,FILE_BEGIN);SetEndOfFile(h);}
             LOG("Replay extension write failed; original replay retained");

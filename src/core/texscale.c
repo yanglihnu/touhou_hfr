@@ -34,6 +34,7 @@ struct TexEntry {
 static struct TexEntry g_tex[TEX_MAX];
 static int g_tex_count;
 static struct PassTarget g_tpass[MAX_PASSES];
+static struct PassTarget g_tresample;        /* dedicated resample target when filter scale != g_tscale */
 static IDirect3DTexture9* g_tstage[3];      /* premultiplied colour, alpha as grey, filtered colour */
 static IDirect3DSurface9* g_tstage_surf[3];
 static int g_tstage_w[3], g_tstage_h[3];
@@ -93,20 +94,21 @@ static int tex_ensure_stage(IDirect3DDevice9* dev, int i, int w, int h) {
     g_tstage_w[i] = w; g_tstage_h[i] = h;
     return 1;
 }
-/* One full-surface pass: draw src through ps into target. */
-static void tex_pass(IDirect3DDevice9* dev, IDirect3DPixelShader9* ps, IDirect3DTexture9* src, int sw, int sh,
-                     IDirect3DSurface9* dst, int dw, int dh, IDirect3DTexture9* original) {
-    dev->lpVtbl->SetRenderTarget(dev, 0, dst);
+static int g_dim_drawing;                    /* defined in dimming.c; suppress dim hooks during texture generation */
+/* One full-surface pass: draw src through ps into target. Returns 1 on success. */
+static int tex_pass(IDirect3DDevice9* dev, IDirect3DPixelShader9* ps, IDirect3DTexture9* src, int sw, int sh,
+                    IDirect3DSurface9* dst, int dw, int dh, IDirect3DTexture9* original, int ow, int oh) {
+    if (FAILED(dev->lpVtbl->SetRenderTarget(dev, 0, dst))) return 0;
     dev->lpVtbl->SetDepthStencilSurface(dev, NULL);
     D3DVIEWPORT9 vp = { 0, 0, (DWORD)dw, (DWORD)dh, 0.0f, 1.0f };
     dev->lpVtbl->SetViewport(dev, &vp);
     quad_states(dev, D3DTEXF_POINT);
     dev->lpVtbl->SetVertexShader(dev, quad_vertex_shader(dev));
     dev->lpVtbl->SetPixelShader(dev, ps);
-    shader_constants(dev, sw, sh, dw, dh);
+    shader_constants(dev, sw, sh, dw, dh, ow, oh);
     dev->lpVtbl->SetTexture(dev, 1, (IDirect3DBaseTexture9*)original);
     struct ScaleRect full = { 0, 0, dw, dh };
-    draw_quad_vs(dev, src, &full, dw, dh);
+    return SUCCEEDED(draw_quad_vs(dev, src, &full, dw, dh));
 }
 /* The filter chain over one texture, as run_chain does over the frame, into g_tpass. Returns
    the last pass's texture and its size, or NULL. */
@@ -114,7 +116,7 @@ static IDirect3DTexture9* tex_chain(IDirect3DDevice9* dev, struct Filter* f, IDi
     IDirect3DTexture9* cur = src; int cw = sw, ch = sh;
     if (f->scale == 0) {   /* a free-scale filter: one pass straight to N times */
         if (!tex_ensure_target(dev, &g_tpass[0], sw * g_tscale, sh * g_tscale, PASS_FORMAT)) return NULL;
-        tex_pass(dev, f->pass[0].ps, src, sw, sh, g_tpass[0].surf, g_tpass[0].w, g_tpass[0].h, src);
+        if (!tex_pass(dev, f->pass[0].ps, src, sw, sh, g_tpass[0].surf, g_tpass[0].w, g_tpass[0].h, src, sw, sh)) return NULL;
         *ow = g_tpass[0].w; *oh = g_tpass[0].h;
         return g_tpass[0].tex;
     }
@@ -125,7 +127,7 @@ static IDirect3DTexture9* tex_chain(IDirect3DDevice9* dev, struct Filter* f, IDi
         if (!tex_ensure_target(dev, &g_tpass[i], w, h, fmt)) return NULL;
         for (int j = 0; j < i && j < CHAIN_SAMPLERS - 2; ++j)
             dev->lpVtbl->SetTexture(dev, (DWORD)(2 + j), (IDirect3DBaseTexture9*)g_tpass[j].tex);
-        tex_pass(dev, pass->ps, cur, cw, ch, g_tpass[i].surf, w, h, src);
+        if (!tex_pass(dev, pass->ps, cur, cw, ch, g_tpass[i].surf, w, h, src, sw, sh)) return NULL;
         cur = g_tpass[i].tex; cw = w; ch = h;
     }
     *ow = cw; *oh = ch;
@@ -136,15 +138,28 @@ static int tex_generate(IDirect3DDevice9* dev, struct TexEntry* e) {
     if (!f || !filter_prepare(dev, f) || !tex_shaders_ready(dev)) return 0;
     int W = e->w * g_tscale, H = e->h * g_tscale;
     int first = !e->up;
+    size_t bytes = (size_t)W * H * 4;
     if (!e->up) {
-        size_t bytes = (size_t)W * H * 4;
         if (g_tex_bytes + bytes > TEX_BUDGET) { if (!g_stat_tex_done || (g_stat_tex_done % 64) == 0) LOG("textures: budget spent; further textures stay as they are"); return 0; }
-        if (FAILED(dev->lpVtbl->CreateTexture(dev, (UINT)W, (UINT)H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &e->up, NULL))) return 0;
+        g_tex_generating++;
+        HRESULT chr = dev->lpVtbl->CreateTexture(dev, (UINT)W, (UINT)H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &e->up, NULL);
+        g_tex_generating--;
+        if (FAILED(chr)) return 0;
         g_tex_bytes += bytes;
     }
     IDirect3DSurface9* dst = NULL;
-    if (FAILED(e->up->lpVtbl->GetSurfaceLevel(e->up, 0, &dst))) return 0;
-    if (!tex_ensure_stage(dev, 0, e->w, e->h) || !tex_ensure_stage(dev, 1, e->w, e->h) || !tex_ensure_stage(dev, 2, W, H)) { dst->lpVtbl->Release(dst); return 0; }
+    if (FAILED(e->up->lpVtbl->GetSurfaceLevel(e->up, 0, &dst))) {
+        if (first) { SAFE_RELEASE(e->up); g_tex_bytes -= bytes < g_tex_bytes ? bytes : g_tex_bytes; }
+        return 0;
+    }
+    g_tex_generating++;
+    int stages_ok = tex_ensure_stage(dev, 0, e->w, e->h) && tex_ensure_stage(dev, 1, e->w, e->h) && tex_ensure_stage(dev, 2, W, H);
+    if (!stages_ok) {
+        g_tex_generating--;
+        dst->lpVtbl->Release(dst);
+        if (first) { SAFE_RELEASE(e->up); g_tex_bytes -= bytes < g_tex_bytes ? bytes : g_tex_bytes; }
+        return 0;
+    }
 
     /* Save what the game had bound; our SetRenderTarget hook tracks the target, so binding
        the game's surface back at the end restores the internal-resolution state too. */
@@ -152,36 +167,54 @@ static int tex_generate(IDirect3DDevice9* dev, struct TexEntry* e) {
     dev->lpVtbl->GetRenderTarget(dev, 0, &rt); dev->lpVtbl->GetDepthStencilSurface(dev, &ds);
     have_vp = SUCCEEDED(dev->lpVtbl->GetViewport(dev, &vp));
     if (g_tstate) g_tstate->lpVtbl->Capture(g_tstate);
+    int prev_dim = g_dim_drawing;
+    g_dim_drawing = 1;
+    int own_scene = 0;
+    int scene_ok = 1;
+    if (!g_in_scene) {
+        HRESULT bhr = orig_BeginScene ? orig_BeginScene(dev) : dev->lpVtbl->BeginScene(dev);
+        if (SUCCEEDED(bhr)) own_scene = 1;
+        else scene_ok = 0;
+    }
     int ok = 0;
-    g_tex_generating++;
     /* 1. premultiplied colour and alpha-as-grey, at the source size */
-    tex_pass(dev, g_ps_premul, e->tex, e->w, e->h, g_tstage_surf[0], e->w, e->h, e->tex);
-    tex_pass(dev, g_ps_alpha,  e->tex, e->w, e->h, g_tstage_surf[1], e->w, e->h, e->tex);
-    /* 2. the filter over each */
-    int cw, ch;
-    IDirect3DTexture9* col = tex_chain(dev, f, g_tstage[0], e->w, e->h, &cw, &ch);
-    if (col) {
-        /* keep the filtered colour: the second chain reuses the intermediates */
-        if (cw == W && ch == H) dev->lpVtbl->StretchRect(dev, g_tpass[f->scale == 0 ? 0 : f->pass_count - 1].surf, NULL, g_tstage_surf[2], NULL, D3DTEXF_POINT);
-        else dev->lpVtbl->StretchRect(dev, g_tpass[f->scale == 0 ? 0 : f->pass_count - 1].surf, NULL, g_tstage_surf[2], NULL, D3DTEXF_LINEAR);
-        IDirect3DTexture9* alp = tex_chain(dev, f, g_tstage[1], e->w, e->h, &cw, &ch);
-        if (alp) {
-            /* 3. combine: colour / alpha, alpha */
-            if (cw != W || ch != H) {   /* a fixed-scale filter that does not match N: resample the alpha too */
-                if (!tex_ensure_target(dev, &g_tpass[MAX_PASSES - 1], W, H, PASS_FORMAT)) alp = NULL;
-                else { dev->lpVtbl->StretchRect(dev, g_tpass[f->scale == 0 ? 0 : f->pass_count - 1].surf, NULL, g_tpass[MAX_PASSES - 1].surf, NULL, D3DTEXF_LINEAR); alp = g_tpass[MAX_PASSES - 1].tex; }
+    if (scene_ok &&
+        tex_pass(dev, g_ps_premul, e->tex, e->w, e->h, g_tstage_surf[0], e->w, e->h, e->tex, e->w, e->h) &&
+        tex_pass(dev, g_ps_alpha,  e->tex, e->w, e->h, g_tstage_surf[1], e->w, e->h, e->tex, e->w, e->h)) {
+        /* 2. the filter over each */
+        int cw, ch;
+        IDirect3DTexture9* col = tex_chain(dev, f, g_tstage[0], e->w, e->h, &cw, &ch);
+        if (col) {
+            /* keep the filtered colour: the second chain reuses the intermediates */
+            D3DTEXTUREFILTERTYPE flt = (cw == W && ch == H) ? D3DTEXF_POINT : D3DTEXF_LINEAR;
+            HRESULT shr = dev->lpVtbl->StretchRect(dev, g_tpass[f->scale == 0 ? 0 : f->pass_count - 1].surf, NULL, g_tstage_surf[2], NULL, flt);
+            IDirect3DTexture9* alp = SUCCEEDED(shr) ? tex_chain(dev, f, g_tstage[1], e->w, e->h, &cw, &ch) : NULL;
+            if (alp) {
+                /* 3. combine: colour / alpha, alpha */
+                if (cw != W || ch != H) {   /* a fixed-scale filter that does not match N: resample the alpha too */
+                    if (!tex_ensure_target(dev, &g_tresample, W, H, PASS_FORMAT) ||
+                        FAILED(dev->lpVtbl->StretchRect(dev, g_tpass[f->scale == 0 ? 0 : f->pass_count - 1].surf, NULL, g_tresample.surf, NULL, D3DTEXF_LINEAR)))
+                        alp = NULL;
+                    else alp = g_tresample.tex;
+                }
+                if (alp) ok = tex_pass(dev, g_ps_combine, g_tstage[2], W, H, dst, W, H, alp, W, H);
             }
-            if (alp) { tex_pass(dev, g_ps_combine, g_tstage[2], W, H, dst, W, H, alp); ok = 1; }
         }
+    }
+    if (own_scene) {
+        if (orig_EndScene) orig_EndScene(dev);
+        else dev->lpVtbl->EndScene(dev);
     }
     dev->lpVtbl->SetPixelShader(dev, NULL); dev->lpVtbl->SetVertexShader(dev, NULL);
     for (int i = 0; i < CHAIN_SAMPLERS; ++i) dev->lpVtbl->SetTexture(dev, (DWORD)i, NULL);
+    g_dim_drawing = prev_dim;
     g_tex_generating--;
     dev->lpVtbl->SetRenderTarget(dev, 0, rt); dev->lpVtbl->SetDepthStencilSurface(dev, ds);
-    if (have_vp) dev->lpVtbl->SetViewport(dev, &vp);
+    if (have_vp) raw_set_viewport(dev, &vp);
     if (g_tstate) g_tstate->lpVtbl->Apply(g_tstate);
     SAFE_RELEASE(rt); SAFE_RELEASE(ds); dst->lpVtbl->Release(dst);
     if (ok) { if (first) g_stat_tex_done++; else g_stat_tex_redone++; }
+    else if (first) { SAFE_RELEASE(e->up); g_tex_bytes -= bytes < g_tex_bytes ? bytes : g_tex_bytes; }
     return ok;
 }
 
@@ -194,9 +227,11 @@ static struct TexEntry* tex_find_surface(IDirect3DSurface9* s) {
     return NULL;
 }
 static void tex_forget(struct TexEntry* e) {
-    if (e->up) { size_t bytes = (size_t)e->w * g_tscale * e->h * g_tscale * 4; g_tex_bytes -= bytes < g_tex_bytes ? bytes : g_tex_bytes; }
-    SAFE_RELEASE(e->up);
+    IDirect3DTexture9* up = e->up;
+    if (up) { size_t bytes = (size_t)e->w * g_tscale * e->h * g_tscale * 4; g_tex_bytes -= bytes < g_tex_bytes ? bytes : g_tex_bytes; }
+    /* Compact before releasing `up`, because Release() can re-enter hook_TexRelease(). */
     *e = g_tex[--g_tex_count];
+    SAFE_RELEASE(up);
 }
 /* Called by the device's CreateTexture hook, which every path -- D3DX included -- goes through. */
 static void tex_register(IDirect3DTexture9* t) {
@@ -234,9 +269,12 @@ static IDirect3DBaseTexture9* tex_substitute(IDirect3DDevice9* dev, DWORD stage,
     return (IDirect3DBaseTexture9*)e->up;
 }
 static void texscale_release(void) {
-    for (int i = 0; i < g_tex_count; ++i) SAFE_RELEASE(g_tex[i].up);
+    /* Clear count before releasing so hook_TexRelease() cannot re-enter and corrupt g_tex[]. */
+    int n = g_tex_count;
     g_tex_count = 0; g_tex_bytes = 0;
+    for (int i = 0; i < n; ++i) SAFE_RELEASE(g_tex[i].up);
     for (int i = 0; i < MAX_PASSES; ++i) tex_release_target(&g_tpass[i]);
+    tex_release_target(&g_tresample);
     for (int i = 0; i < 3; ++i) { SAFE_RELEASE(g_tstage_surf[i]); SAFE_RELEASE(g_tstage[i]); g_tstage_w[i] = g_tstage_h[i] = 0; }
     SAFE_RELEASE(g_tstate);
     SAFE_RELEASE(g_ps_premul); SAFE_RELEASE(g_ps_alpha); SAFE_RELEASE(g_ps_combine); g_tps_state = 0;

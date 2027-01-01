@@ -21,6 +21,43 @@ static void th11_install_sites(void) {
     g_p = stub_begin();
     /* Bullet lifetime / collision grace counters; object Timer is +0x464. */
     gate_block(0x408cbc, 5, 0x408cd8, R_EBX, 0x464);
+    /* Bullet state 2->1 spawn promotion runs on boundary ticks only (D6). */
+    gate_block(0x408a4b, 5, 0x408c5f, 0, -1);
+    /* Bullet ex_moveto (D2B): divide computed per-subtick velocity by g_factor so
+       Bullet::update's vel * speed produces the exact intended displacement. */
+    { STUB_BEGIN();
+      E(0x81, 0x3d); E32((uint32_t)(uintptr_t)&g_factor); E32(0x3f800000);
+      uint8_t* to_orig = g_p; E(0x74, 0x00);
+      for (uint32_t off = 0x448; off < 0x454; off += 4) {
+          E(0xd9, 0x86); E32(off);
+          E(0xd8, 0x35); E32((uint32_t)(uintptr_t)&g_factor);
+          E(0xd9, 0x9e); E32(off);
+      }
+      to_orig[1] = (uint8_t)(g_p - (to_orig + 2));
+      ECOPY(0x40ad49, 6); EJMP(0x40ad4f); site_hook(0x40ad49, 6); }
+    /* Interp3::step modes 7 and 0x11 (D2C): scale per-call velocity and acceleration
+       additions by g_factor (no-op in MODE_FRAME where g_factor == 1.0f). */
+    { STUB_BEGIN();
+      E(0x83, 0xf8, 0x07);
+      uint8_t* not7 = g_p; E(0x75, 0x00);
+      for (uint8_t off = 0; off < 12; off += 4) {
+          E(0xd9, 0x47, (uint8_t)(0x0c + off)); emit_factor();
+          E(0xd8, 0x47, off, 0xd9, 0x57, off, 0xd9, 0x5b, off);
+      }
+      E(0x8b, 0xc3); EJMP(0x4053c9);
+      not7[1] = (uint8_t)(g_p - (not7 + 2));
+      E(0x83, 0xf8, 0x11); EJCC(0x85, 0x4053ce);
+      for (uint8_t off = 0; off < 12; off += 4) {
+          E(0xd9, 0x47, (uint8_t)(0x24 + off)); emit_factor();
+          E(0xd8, 0x47, off, 0xd9, 0x57, off, 0xd9, 0x5b, off);
+      }
+      for (uint8_t off = 0; off < 12; off += 4) {
+          E(0xd9, 0x47, (uint8_t)(0x0c + off)); emit_factor();
+          E(0xd8, 0x47, (uint8_t)(0x24 + off), 0xd9, 0x5f, (uint8_t)(0x24 + off));
+      }
+      E(0x8b, 0xc3); EJMP(0x4053c9); site_hook(0x4052dd, 5); }
+    /* Timer::add scaled-path ftol (D5): ceil(f - 0.001f) on negative delta when sub-stepped. */
+    site_call(0x459265, emit_ftol_countdown_ceil(0x4864e0, 8));
 
     /* Stage distortion consumes RNG and advances phase once per frame. */
     gate_block(0x402bc5, 10, 0x40311b, 0, -1);
@@ -33,7 +70,7 @@ static void th11_install_sites(void) {
     const uintptr_t item_accel[] = {0x4238f9, 0x4239a1};
     for (int i=0; i<2; ++i) {
         STUB_BEGIN(); E(0xdd,0x05); E32(0x498130); /* double 0.2 */
-        E(0xd8,0x0d); E32(0x4a7948); E(0xde,0xc1);
+        emit_factor(); E(0xde,0xc1);
         EJMP(item_accel[i]+6); site_hook(item_accel[i],6);
     }
 
@@ -41,10 +78,22 @@ static void th11_install_sites(void) {
     gate_block(0x425de0, 6, 0x425df1, R_EBP, 0x14);
     gate_block(0x426097, 9, 0x4260f6, R_EBP, 0x28);
     gate_block(0x427580, 9, 0x4275ec, R_ESI, 0x14);
+    /* LaserManager deferred-deletion counter (D11): increment only on boundary ticks. */
+    STUB_BEGIN(); E_not_major(); E(0x74, 0x05); ECOPY(0x424c2c, 5);
+    EJMP(0x424c31); site_hook(0x424c2c, 5);
 
-    /* Player death drops must happen exactly once at timer=3. */
-    gate_block(0x4312c6, 7, 0x4313e6, R_ESI, 0x944);
-    gate_block(0x431ab6, 6, 0x431af7, R_ESI, 0x944);
+    /* Player life-state dispatch, all-state boundary timer (C6/C9/S6), invuln blink tint hold,
+       and frame-three death drops. */
+    gate_player_state(0x43108e, 0x43155b);
+    gate_player_state_timer_all(0x4319c5, 0x431a2f);
+    gate_player_death_effect(0x4312c6, 0x4313e6);
+    gate_block(0x4316c8, 6, 0x431704, 0, -1);
+    /* state_timer holds prev != cur across minor ticks, so 0x431ab6 requires both boundary
+       tick and an integer step (preserving ECL slow-motion cadence). */
+    STUB_BEGIN(); E(0x9c);
+    E_not_major(); E(0x75, 0x06, 0x9d); EJMP(0x431af7);
+    E_timer_unchanged(R_ESI, 0x944, 0x948); E(0x75, 0x06, 0x9d); EJMP(0x431af7);
+    E(0x9d); ECOPY(0x431ab6, 6); EJMP(0x431abc); site_hook(0x431ab6, 6);
 
     /* Reimu C speed bonus: frame-counted warmup and particle emission, but the
        doubled movement amount still applies on every sub-tick. */
@@ -79,6 +128,35 @@ static void th11_install_sites(void) {
     STUB_BEGIN(); E(0xd9,0x47,0xe0); emit_factor(); E(0x8b,0x44,0x24,0x10,0xd8,0x00,0xd9,0x18);
     E(0xd9,0x47,0xe8); emit_factor(); E(0xd8,0x47,0xe4,0xd9,0x5f,0xe4);
     EJMP(0x4315e4); site_hook(0x4315d0,20);
+    /* Damage-volume countdown (S4): tick by g_logical on boundary ticks only.
+       The loop at 0x43155b..0x431652 keeps 1.0 on st(0) at 0x431641 (popped by 0x431580
+       and re-pushed by 0x43160e/0x431619), so the minor-tick skip must push fld1. */
+    STUB_BEGIN();
+    E_not_major(); E(0x75, 0x07, 0xd9, 0xe8); EJMP(0x431641);
+    E(0x8b, 0x57, 0x2c, 0x89, 0x57, 0x28);          /* mov edx,[edi+0x2c]; mov [edi+0x28],edx */
+    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);  /* mov ecx,&g_logical */
+    EJMP(0x4315ed); site_hook(0x4315e4, 9);
+    /* Firing driver (S5, 0x434380, eax = player): run only on boundary ticks with game speed
+       temporarily set to g_logical so shot-cycle tick and -14 rewind step in whole frames. */
+    { uint8_t* fire_wrap = g_p;
+      E_not_major();
+      E(0x75, 0x03, 0x31, 0xc0, 0xc3);
+      E(0xff, 0x35); E32(0x4a7948);
+      E(0x50);
+      E(0xa1); E32((uint32_t)(uintptr_t)&g_logical);
+      E(0xa3); E32(0x4a7948);
+      E(0x58);
+      ECALL(0x434380);
+      E(0x8f, 0x05); E32(0x4a7948);
+      E(0xc3);
+      site_call(0x431b15, fire_wrap); }
+    /* Shot timer tick (S2, 0x434724): skip on minor ticks and tick by g_logical on boundary
+       ticks so piercing/laser modulo-4 hit tests (0x433d60) land at exact 60 Hz DPS. */
+    STUB_BEGIN();
+    E_not_major(); EJCC(0x84, 0x43479d);
+    E(0x8b, 0x4c, 0x24, 0x14, 0x8b, 0x56, 0xe4, 0x89, 0x11); /* mov ecx,[esp+0x14]; mov edx,[esi-0x1c]; mov [ecx],edx */
+    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);
+    EJMP(0x434730); site_hook(0x434724, 12);
     STUB_BEGIN(); E(0xd9,0x46,0x18); emit_factor(); E(0x51,0xd8,0x46,0x14);
     EJMP(0x434569); site_hook(0x434562,7);
     const uintptr_t turn_sites[]={0x4315af,0x43456c};
@@ -87,47 +165,78 @@ static void th11_install_sites(void) {
         ECOPY(turn_sites[i]+3,3); EJMP(turn_sites[i]+6); site_hook(turn_sites[i],6);
     }
 
-    /* Shot-cycle subtraction and ANM wait offsets are constants, not rates. */
+    /* Bullet ex_wrap_x/y wrap counts (D1) and ANM wait offsets are constants, not rates. */
     uint8_t* add_constant=g_p;
     E(0x8b,0x46,0x04,0x89,0x06,0xd9,0x44,0x24,0x04,0xd8,0x0d); E32((uint32_t)(uintptr_t)&g_logical);
     E(0xd8,0x46,0x08,0xd9,0x56,0x08); ECALL(0x4864e0);
     E(0x89,0x46,0x04,0xc2,0x04,0x00);
-    site_call(0x4343fc,add_constant); site_call(0x4355cd,add_constant);
-
-    /* Enemy damage still evaluated at 60 Hz, but its player-timer guard must
-       see that the last sub-tick advanced the float timer. */
-    STUB_BEGIN(); E(0x50,0xa1); E32((uint32_t)(uintptr_t)&g_ptf_prev);
-    E(0x3b,0x05); E32((uint32_t)(uintptr_t)&g_ptf_cur); E(0x58);
-    EJCC(0x85,0x434827); EJMP(0x43481c); site_hook(0x434814,6);
+    site_call(0x40aac0,add_constant); site_call(0x40ab4e,add_constant);
+    site_call(0x4355cd,add_constant);
 
     /* Mesh distortion/UV callbacks consume random numbers or advance per call. */
     gate_callback(0x408070,7); gate_callback(0x452420,9);
-    /* Shot callback table at 0x4a3a3c: homing turn/acceleration and gravity
-       advance per call. Keep those decisions on each shot's integer timer;
-       its position still integrates every sub-tick. The third callback
-       (0x435330) just anchors a laser to its option and remains unguarded. */
-    gate_shot_callback(0x434e30); gate_shot_callback(0x4352a0);
+    /* Shot callback table at 0x4a3a3c: homing turn/acceleration and gravity advance per call.
+       Run only on boundary ticks with shot timer changed (0x434724 holds prev != cur on minor
+       ticks); 0x435330 anchors an option's laser every tick and remains unguarded. */
+    { const uintptr_t shot_cbs[] = { 0x434e30, 0x4352a0 };
+      for (size_t i = 0; i < sizeof shot_cbs / sizeof *shot_cbs; ++i) {
+          STUB_BEGIN(); E(0x9c);
+          E_not_major(); E(0x75, 0x04, 0x9d, 0x31, 0xc0, 0xc3);
+          E_timer_unchanged(R_EDX, 0, 4); E(0x75, 0x04, 0x9d, 0x31, 0xc0, 0xc3);
+          E(0x9d); ECOPY(shot_cbs[i], 6); EJMP(shot_cbs[i] + 6); site_hook(shot_cbs[i], 6);
+      } }
+    gate_native_f10(0x42908a, 0x4290b2, 0x4c3dc0);
     stub_end();
     LOG("TH11 site patches installed (%u bytes of stubs)",(unsigned)g_stub_used);
 }
 
-static void th11_place_enemy(uint8_t* e, uint8_t* am, uint32_t flags, const float* R) {
-        int* ids = (int*)(e + 0x111c);
-        for (int i = 0; i < 8; i++) {
-            if (!ids[i]) continue;
-            uint8_t* vm = (uint8_t*)anm_get_vm(am, ids[i]);
-            if (!vm) continue;
-            *(float*)(vm + 0x3e8) = R[0] + 224.0f;
-            *(float*)(vm + 0x3ec) = R[1] + 16.0f;
-            *(float*)(vm + 0x3f0) = R[2];
-            if (*(int*)(vm + 0x18) == 0) {
-                for (uint32_t* c = *(uint32_t**)(vm + 0x14); c; c = (uint32_t*)c[1]) {
-                    uint8_t* child = (uint8_t*)c[0];
-                    memcpy(child + 0x3e8, vm + 0x3e8, 12);
-                }
-            }
-        }
+/* Native placement at 0x4563a0 places a VM and, when it is a root VM ([vm+0x18] == 0),
+   walks its flat child list at [vm+0x14] (identical intrusive doubly-linked list layout to TH10). */
+static void th11_queue_vm_with_children(uint8_t* am, int id, const float delta[3]) {
+    if (!id) return;
+    uint8_t* vm = (uint8_t*)anm_get_vm(am, id);
+    if (!vm) return;
+    queue_sprite_offset(vm, 0x3e8, delta);
+    if (*(const int*)(vm + 0x18) != 0) return;
+    for (uint32_t* child = *(uint32_t**)(vm + 0x14); child; child = (uint32_t*)child[1])
+        queue_sprite_offset((uint8_t*)child[0], 0x3e8, delta);
 }
+
+static void th11_queue_enemy_sprites(uint8_t* enemy, uint8_t* am, const float delta[3]) {
+    const int* ids = (const int*)(enemy + 0x111c);
+    for (int i = 0; i < 8; ++i) th11_queue_vm_with_children(am, ids[i], delta);
+}
+
+/* Eight options of 0xe4 at player+0x7570 (active +0x00, 1/128-px XY +0x5c, two VM ids +0xb0).
+   0x430b4e is gated to boundary ticks, so interpolate their sprites across sub-ticks (R6). */
+static struct { int32_t last[2], prev[2]; uint64_t seen; } th11_opt[8];
+static void th11_queue_option_sprites(uint8_t* am, float alpha, int capture) {
+    uint8_t* player = g_game->addr.player ? *(uint8_t**)g_game->addr.player : NULL;
+    if (!player) return;
+    for (int i = 0; i < 8; ++i) {
+        const uint8_t* option = player + 0x7570 + i * 0xe4;
+        if (!*(const uint32_t*)option) { th11_opt[i].seen = 0; continue; }
+        if (capture || th11_opt[i].seen != g_sprite_frame) {
+            const int32_t* pos = (const int32_t*)(option + 0x5c);
+            int continuous = capture && th11_opt[i].seen && th11_opt[i].seen == g_sprite_frame - 1;
+            memcpy(th11_opt[i].prev, continuous ? th11_opt[i].last : pos, sizeof th11_opt[i].prev);
+            memcpy(th11_opt[i].last, pos, sizeof th11_opt[i].last);
+            th11_opt[i].seen = g_sprite_frame;
+        }
+        if (fabsf(alpha - 1.0f) < 1e-6f) continue;
+        float dx = (float)((int64_t)th11_opt[i].last[0] - th11_opt[i].prev[0]);
+        float dy = (float)((int64_t)th11_opt[i].last[1] - th11_opt[i].prev[1]);
+        if ((dx == 0.0f && dy == 0.0f) || fabsf(dx) > 6144.0f || fabsf(dy) > 6144.0f) continue;
+        float scale = (alpha - 1.0f) / 128.0f;
+        const float delta[3] = { dx * scale, dy * scale, 0.0f };
+        const int* ids = (const int*)(option + 0xb0);
+        for (int k = 0; k < 2; ++k) th11_queue_vm_with_children(am, ids[k], delta);
+    }
+}
+
+/* AnmManager sprite quad builder (0x44f920) rounds all four corners via frndint (R2). */
+static const uintptr_t th11_sprite_round_sites[] = { 0x44f92a, 0x44f938, 0x44f946, 0x44f954 };
+
 static const struct node_class th11_classes[] = {
     /* func (UpdateFunc callback address) , mode , name */
     { 0x408ec0, MODE_SUB,   "BulletManager"   },
@@ -225,8 +334,11 @@ static const struct GameProfile th11_profile = {
        1 for TH11, TH12, TH13 and TH14 alike; TH14 was found to be wrong when a player pressed
        F10 and nothing happened, and the same check clears the other three. */
     .native_size_cycle = 0,
+    .sprite_round_sites = th11_sprite_round_sites,
+    .sprite_round_count = sizeof th11_sprite_round_sites / sizeof *th11_sprite_round_sites,
     .draw = { .dispatch = 0x456e81, .dispatch_len = 8, .node_reg = R_ESI, .prio_off = 0, .flush_fn = 0x44fd10, .flush_reg = R_ESI, .flush_this = 0x4c3268, .world_prio = 11, .rules = th11_dim_rules, .rule_count = sizeof th11_dim_rules / sizeof *th11_dim_rules, .special_name = NULL,
               .vm_draw = 0x451ef0, .vm_draw_len = 6, .vm_reg = R_EAX, .vm_anm_off = 0x3b0, .vm_layer_off = 0x20, .vm_script_off = 0x3a2 },
     .install_sites = th11_install_sites,
-    .place_enemy = th11_place_enemy,
+    .queue_enemy_sprites = th11_queue_enemy_sprites,
+    .queue_option_sprites = th11_queue_option_sprites,
 };

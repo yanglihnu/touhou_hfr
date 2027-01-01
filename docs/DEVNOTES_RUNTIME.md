@@ -1082,13 +1082,20 @@ uses. There are ninety, of which exactly four rewind.
 
 ### `native_size_cycle` (F10)
 
-TH14's `native_size_cycle = 1` was inherited from TH13's profile and was untrue. Two checks:
-nothing in the executable reads VK_F10, and the window procedure handles only `WM_SYSCOMMAND` and
-swallows `SC_KEYMENU`. The same checks clear TH11, TH12 and TH13: none compares anything against
-`0x79`, none indexes a key array at `0x79`, and all three window procedures have the same
-`cmp esi, 0x112` / `sub eax, 0xf090` shape as TH14 and nothing else. F10 did nothing natively on
-four of the five games, contrary to what the README said. TH10's flag was 0 for a different
-reason: its own resolution dialog is stuck at 640x480. The flag is now 0 in all five profiles.
+TH14's `native_size_cycle = 1` was inherited from TH13's profile and was untrue: TH14–18 never
+read `VK_F10` or `DIK_F10`, and their window procedures only swallow `SC_KEYMENU`.
+
+TH11, TH12, and TH13, however, **do** have a native 4-step F10 window-size/fullscreen cycle
+(`640x480 -> 960x720 -> 1280x960 -> fullscreen -> 640x480`): `poll_input` reads `VK_F10` and
+`DIK_F10` from a stack-offset key buffer (`[esp+0x7d]`/`[esp+0x48]` in TH11 `0x4576b0` and TH12
+`0x462ec0`; `[ebp-0x8b]`/`[ebp-0xc0]` in TH13 `0x471620`) into bit `0x800000` of `raw_pressed`,
+and `Supervisor::on_tick` (`TH11 0x42908a`, `TH12 0x42f05a`, `TH13 0x439f3a`) increments bits
+`2..3` of `window_flags` and requests a device reset. An earlier static sweep missed these
+because of the stack base offsets. To give all games one consistent, work-area-aware, rebindable
+HFR F10 cycle without fighting the game's reset path, `native_size_cycle` remains `0` in every
+profile and `gate_native_f10` suppresses the native TH11–13 check whenever
+`cfg.size_cycle_key == VK_F10 && !g_external && (window_flags & 0x0c) != 0` (leaving native
+mode-0 fullscreen exit intact since TH11–13 have no Alt+Enter).
 
 ### The replay loader: play sites and peek sites
 

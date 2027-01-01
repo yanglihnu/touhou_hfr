@@ -75,9 +75,10 @@ armed on `kernel32!QueryPerformanceCounter` — a function the game calls before
 Direct3D, and one no translation patch has any reason to take. That same entry point
 re-asserts the patch's import hooks if something else has overwritten them since
 (`DEVNOTES_RUNTIME.md` §5d). The launcher maps a file as
-inert bytes and applies the same checks before creating a process. It knows every
-supported executable, x86 and x64; if more than one supported game is present it requires an
-explicit target, and within one game it prefers English.
+inert bytes and applies the same checks before creating a process. The standard launcher
+prefers Japanese executables and dispatches to the x64 helper for New Classic. The Simplified
+Chinese launcher selects a local Chinese executable or forwards to the localization loader.
+With several supported games present, each launcher takes an explicit target.
 `touhou_hfr.exe --check <path>` performs read-only detection, returning 0 for a
 supported file and 2 otherwise.
 

@@ -65,7 +65,7 @@ Player has 4 main options at `player+0x660` (`0xe4` bytes each) immediately foll
 sub-season options at `player+0x9f0` (`0x660 + 4 * 0xe4 = 0x9f0`, identical `0xe4`-byte struct
 and field layout, ANM layer `0xe`, VM position `+0x5e0` = dword `0x178`). Both sets are updated
 by the same loop (`0x442380`, gated at `0x442416`) and interpolated together by
-`th14_family_place_options(0x660, 0xe4, 12, 0x178, ...)`. Option callbacks (`[option+0xdc]`)
+`th14_family_queue_options(0x660, 0xe4, 12, 0x5e0, ...)`. Option callbacks (`[option+0xdc]`)
 are never set non-zero in TH16.
 
 ### Season items (ItemManager type `0x10`)
@@ -169,10 +169,9 @@ Sub-stepped (`MODE_SUB`): `0x46e740` (`AnmSpritesEarly`, prio 9), `0x443720` (`P
 | `0x4459b5` | 9 | weapon timer tick (`ESI = weapon+0x10`), boundary tick only |
 | `0x4403f1`, `0x454034`, `0x447ad4`, `0x447c67` | 5 | replay save and play load calls |
 
-Interpolation: `th16_enemy_sprites = {0x120c, 0x124, 0x164, 0x224, 0x4000000, 0x178, 0x0b}`
-(sub-object `+0x120c`, VM position `+0x5e0`, parent contribution `+0x2c`, verified at
-`0x41d35e..0x41d46a`); 12 contiguous options (4 main + 8 sub-season) of `0xe4` bytes at
-`player+0x660`, VM position word `0x178`.
+Interpolation uses 14 enemy VM ids at `+0x1330`. Native placement at `0x41d35e..0x41d46a` sets
+VM position `+0x5e0` including the parent contribution at `+0x2c`. The twelve options at
+player `+0x660` use the same VM position field.
 
 ## 7. Dimming
 

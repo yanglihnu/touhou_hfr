@@ -72,22 +72,42 @@
  {
   "address": "0x450f2b",
   "bytes": "c7 05 e8 73 4e 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "description": "pause set 1"
  },
  {
   "address": "0x4510cc",
   "bytes": "c7 05 e8 73 4e 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "description": "pause set 2"
  },
  {
   "address": "0x45126e",
   "bytes": "c7 05 e8 73 4e 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "description": "pause set 3"
  },
  {
   "address": "0x4513f0",
   "bytes": "c7 05 e8 73 4e 00 00 00 80 3f",
-  "description": "1.0 while the pause menu is up"
+  "description": "pause set 4"
+ },
+ {
+  "address": "0x45149a",
+  "bytes": "f3 0f 11 05 e8 73 4e 00",
+  "description": "pause restore 1"
+ },
+ {
+  "address": "0x451540",
+  "bytes": "f3 0f 11 05 e8 73 4e 00",
+  "description": "pause restore 2"
+ },
+ {
+  "address": "0x451590",
+  "bytes": "f3 0f 11 05 e8 73 4e 00",
+  "description": "pause restore 3"
+ },
+ {
+  "address": "0x4529a0",
+  "bytes": "f3 0f 11 05 e8 73 4e 00",
+  "description": "pause restore 4"
  },
  {
   "address": "0x477e46",
@@ -98,6 +118,22 @@
   "address": "0x42d768",
   "bytes": "f3 0f 11 05 e8 73 4e 00",
   "description": "the script instruction that sets the speed"
+ },
+ {
+  "address": "0x47dc79",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x47dc87",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x47dc95",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x47dca3",
+  "bytes": "d9 fc"
  },
  {
   "address": "0x4015f2",
@@ -155,6 +191,46 @@
   "description": "frame function 1"
  },
  {
+  "address": "0x40a64c",
+  "bytes": "83 f9 07 75 49",
+  "description": "D2C: Interp3::step modes 7 & 0x11"
+ },
+ {
+  "address": "0x41270b",
+  "bytes": "f3 0f 2c c0 f3 0f 11 41 08",
+  "description": "D5: Timer::sub"
+ },
+ {
+  "address": "0x4197f2",
+  "bytes": "f3 0f 10 05 e8 73 4e 00",
+  "description": "D12: state-5 cancel spark speed load"
+ },
+ {
+  "address": "0x419c32",
+  "bytes": "f3 0f 10 05 e8 73 4e 00",
+  "description": "D12: Bullet::cancel spark speed load"
+ },
+ {
+  "address": "0x41da29",
+  "bytes": "f3 0f 7e 86 38 0c 00 00",
+  "description": "D2A: ex_moveto frame-0 start_pos"
+ },
+ {
+  "address": "0x41dab8",
+  "bytes": "f3 0f 10 9e 44 0c 00 00",
+  "description": "D2B: ex_moveto vel /= g_factor"
+ },
+ {
+  "address": "0x41dd5b",
+  "bytes": "f3 0f 2c c0 f3 0f 11 83 dc 12 00 00",
+  "description": "D5: Bullet::ex_offscreen"
+ },
+ {
+  "address": "0x41f0ed",
+  "bytes": "83 f9 07 75 14",
+  "description": "D2C: Interp1::step modes 7 & 0x11"
+ },
+ {
   "address": "0x41966b",
   "bytes": "8b 46 24 85 c0 74 04 48 89 46 24",
   "description": "the bullet's wait counter"
@@ -173,6 +249,41 @@
   "address": "0x419528",
   "bytes": "b8 01 00 00 00 66 89 86 8a 0c 00 00",
   "description": "the state 2 -> 1 promotion"
+ },
+ {
+  "address": "0x441800",
+  "bytes": "83 c0 02 33 c1 83 e0 06 33 c1 89 46 0c",
+  "description": "D11: LaserManager deferred delete"
+ },
+ {
+  "address": "0x44322e",
+  "bytes": "f3 0f 2c c0 f3 0f 11 83 f4 01 00 00",
+  "description": "D5: LaserLine ex_wait"
+ },
+ {
+  "address": "0x443481",
+  "bytes": "f3 0f 2c c0 f3 0f 11 83 a8 05 00 00",
+  "description": "D5: LaserLine offscreen/duration"
+ },
+ {
+  "address": "0x443510",
+  "bytes": "f3 0f 2c c0 f3 0f 11 83 bc 05 00 00",
+  "description": "D5: LaserLine timer"
+ },
+ {
+  "address": "0x448363",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 f4 01 00 00",
+  "description": "D5: LaserCurve ex_wait"
+ },
+ {
+  "address": "0x448610",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 a8 05 00 00",
+  "description": "D5: LaserCurve offscreen/duration"
+ },
+ {
+  "address": "0x44a300",
+  "bytes": "f3 0f 2c c0 f3 0f 11 81 a4 03 00 00",
+  "description": "D5: LaserCurve::ex_offscreen"
  },
  {
   "address": "0x443240",
@@ -215,6 +326,16 @@
   "description": "state 1 wait countdown"
  },
  {
+  "address": "0x43fca4",
+  "bytes": "f3 0f 58 05 0c fe 4c 00",
+  "description": "C7: item magnet +0.2f site 1"
+ },
+ {
+  "address": "0x43fe0f",
+  "bytes": "f3 0f 58 05 0c fe 4c 00",
+  "description": "C7: item magnet +0.2f site 2"
+ },
+ {
   "address": "0x44017b",
   "bytes": "f3 0f 58 05 f0 fd 4c 00 f3 0f 11 83 f0 de e5 00",
   "description": "the graze slow-down's recovery"
@@ -223,6 +344,21 @@
   "address": "0x454a96",
   "bytes": "ff 24 85 50 59 45 00",
   "description": "the life-state dispatch"
+ },
+ {
+  "address": "0x454bd2",
+  "bytes": "83 bf 30 06 00 00 03",
+  "description": "C1: state 2 frame-3 death drops"
+ },
+ {
+  "address": "0x454d26",
+  "bytes": "e8 75 3e fb ff",
+  "description": "C1: state 2 lives < 0 Timer::tick"
+ },
+ {
+  "address": "0x45564f",
+  "bytes": "8b 0c 85 20 a6 4c 00",
+  "description": "C1: player->state_timer rate load"
  },
  {
   "address": "0x45455b",
@@ -250,14 +386,19 @@
   "description": "the option approach"
  },
  {
-  "address": "0x454e3b",
-  "bytes": "f3 0f 10 47 a0 33 c9 f3 0f 58 47 9c",
-  "description": "shot rate 1"
+  "address": "0x454de9",
+  "bytes": "c7 87 d0 62 01 00 00 00 80 3f",
+  "description": "S12: speed_mod = 1.0f reset"
  },
  {
-  "address": "0x454e5c",
-  "bytes": "f3 0f 10 47 a8 f3 0f 58 47 a4",
-  "description": "shot rate 2"
+  "address": "0x454e13",
+  "bytes": "8d 87 8c cd 00 00",
+  "description": "S13: dmgvol loop entry"
+ },
+ {
+  "address": "0x454e2e",
+  "bytes": "e8 1d f2 fa ff 8d 4f b4 e8 35 f3 fa ff",
+  "description": "S13: dmgvol Motion::step calls"
  },
  {
   "address": "0x454ec4",
@@ -265,19 +406,24 @@
   "description": "the shot's hit-cadence timer"
  },
  {
-  "address": "0x4594ff",
-  "bytes": "3b 86 2c 06 00 00 75 0a",
-  "description": "shots against enemies: the state-timer guard"
+  "address": "0x4557f5",
+  "bytes": "e8 e6 35 00 00",
+  "description": "S5: unique fire_bullets caller"
  },
  {
-  "address": "0x44b88f",
-  "bytes": "8b 14 85 20 a6 4c 00",
-  "description": "timer_rewind's rate lookup"
+  "address": "0x459220",
+  "bytes": "8b 40 2c 85 c0 74 0d 8b 4d c8 ff d0",
+  "description": "S1: live weapon callback dispatch"
  },
  {
-  "address": "0x459156",
-  "bytes": "8b 47 10 89 47 0c 85 c9 74 2a",
-  "description": "the weapon timer's tick"
+  "address": "0x4589d9",
+  "bytes": "e8 72 b6 fa ff",
+  "description": "shot creation muzzle Motion::step"
+ },
+ {
+  "address": "0x459463",
+  "bytes": "8b 07 89 47 fc 85 c9 74 29",
+  "description": "S1: live weapon timer tick"
  },
  {
   "address": "0x4521d3",

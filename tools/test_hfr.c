@@ -61,13 +61,14 @@ static void test_schedule(void) {
         }
     set_game_speed(100);
     {   /* the slicing of frame f is a function of f alone: walking there tick by tick and
-           jumping there with schedule_to_frame agree, for every frame of the period */
+           jumping there with schedule_to_frame agree, for every frame of the period, and
+           schedule_to_frame preserves g_tick so the next advance_tick never misfires as tick 0 */
         set_logic_rate(144);schedule_reset_here();g_tick=1;   /* g_tick 0 would make the next tick a frame tick */
         for(unsigned f=1;f<200;++f) {
             do advance_tick(); while(!g_major);
-            unsigned acc=g_units_acc,total=g_units_total,prev=g_prev_frame; float dt=g_dt; double phase=g_phase;
+            unsigned acc=g_units_acc,total=g_units_total,prev=g_prev_frame,saved_tick=g_tick; float dt=g_dt; double phase=g_phase;
             schedule_to_frame(f);
-            assert(g_units_acc==acc && g_units_total==total && g_prev_frame==prev && g_dt==dt && g_phase==phase && g_major);
+            assert(g_units_acc==acc && g_units_total==total && g_prev_frame==prev && g_dt==dt && g_phase==phase && g_major && g_tick==saved_tick);
         }
     }
     g_game = schedule_real;
@@ -212,11 +213,383 @@ static void test_typing_block(void) {
     assert(typing_block_key(&t, 0, 0x0d, 1) == 1);     /* the next press is a press */
     assert(typing_block_key(&t, 0, 0x41, 0) == 0);     /* a key up at the end of typing is free */
     assert(typing_block_key(&t, 0, 0x41, 1) == 1);     /* from the next read on */
+    /* A key never pressed while typing must not be marked held_back or swallow its first press after typing ends. */
+    assert(typing_block_key(&t, 1, 0x42, 0) == 0);
+    assert(typing_block_key(&t, 0, 0x42, 1) == 1);
     unsigned char keys[256]; memset(keys, 0, sizeof keys); keys[0x0d] = 0x81; keys[0x14] = 0x01;
     memset(&t, 0, sizeof t); t.held_back[0x0d] = 1;
     typing_block_state(&t, keys, 0);                   /* HFR_NO_UI: the menu types nothing */
     assert(keys[0x0d] == 0x01 && keys[0x14] == 0x01);  /* the down bit goes, the toggle bit stays */
     printf("PASS: typing into the menu is kept from the game, and a held key until it is let go\n");
+}
+
+static void test_th07_motion(void) {
+    int refresh = g_refresh, logic = g_logic_rate, speed = g_speed_pct, skip = g_skip_update;
+    unsigned acc = g_lacc;
+    static const int rates[] = {120, 144, 160, 165, 240, 320, 360};
+    g_logic_rate = 60;
+    g_speed_pct = 100;
+    for (unsigned i = 0; i < sizeof rates / sizeof *rates; ++i) {
+        g_refresh = rates[i];
+        g_lacc = 0;
+        unsigned completed = 0;
+        for (int slot = 0; slot < g_refresh; ++slot) {
+            int ticks = ticks_for_slot();
+            g_skip_update = !ticks;
+            double at = completed + th07_motion_fraction();
+            assert(fabs(at - slot * 60.0 / g_refresh) < 1e-5);
+            completed += (unsigned)ticks;
+        }
+        assert(completed == 60);
+    }
+    g_refresh = refresh;
+    g_logic_rate = logic;
+    g_speed_pct = speed;
+    g_skip_update = skip;
+    g_lacc = acc;
+
+    uint8_t* marker = (uint8_t*)TH07_EFFECTS;
+    uintptr_t callback = *(uintptr_t*)(marker + 0x2c8);
+    uint8_t live = marker[0x2cc];
+    *(uintptr_t*)(marker + 0x2c8) = TH07_FOCUS_EFFECT_UPDATE;
+    marker[0x2cc] = 1;
+    assert(th07_player_quad(TH07_PLAYER) && th07_player_quad(marker));
+    marker[0x2cc] = 0;
+    assert(!th07_player_quad(marker));
+    marker[0x2cc] = live;
+    *(uintptr_t*)(marker + 0x2c8) = callback;
+
+    struct Th07Vertex saved[4];
+    memcpy(saved, TH07_QUAD_VERTICES, sizeof saved);
+    int smooth = th07_smooth_playfield;
+    th07_smooth_playfield = 1;
+    TH07_QUAD_VERTICES[0].position[0] = 81.25f;
+    TH07_QUAD_VERTICES[0].position[1] = 112.75f;
+    assert(th07_subpixel_quad(TH07_BULLETS));
+    assert(TH07_QUAD_VERTICES[0].position[0] == 80.75f);
+    assert(TH07_QUAD_VERTICES[0].position[1] == 112.25f);
+    assert(!th07_subpixel_quad(TH07_STAGE));
+    th07_smooth_playfield = smooth;
+    memcpy(TH07_QUAD_VERTICES, saved, sizeof saved);
+
+    /* R9: TH07 3D camera respects cfg.predict and recomputes unit direction & orthogonal right. */
+    {
+        struct Th07View saved_view, saved_prev = th07_view_previous, saved_cur = th07_view_current, stock;
+        int saved_valid = th07_view_valid, saved_predict = cfg.predict, saved_interp = cfg.enemy_interp;
+        int saved_refresh = g_refresh, saved_speed = g_speed_pct;
+        float saved_alpha = th07_alpha;
+        const void* saved_stage_data = TH07_STAGE_DATA;
+        uint32_t saved_flags = *(uint32_t*)0x62f648;
+        uint8_t saved_pause = *(uint8_t*)0x62627c;
+        th07_read_view(&saved_view);
+
+        *(const void**)(TH07_STAGE + 0x49c) = (const void*)1;
+        *(uint32_t*)0x62f648 = 4;
+        *(uint8_t*)0x62627c = 0;
+        cfg.enemy_interp = 1; g_refresh = 120; g_speed_pct = 100; th07_alpha = 0.5f;
+
+        struct Th07View v0 = {{0}, {0}}, v1 = {{0}, {0}};
+        v0.scroll[1] = 10.0f; v1.scroll[1] = 20.0f;
+        v0.camera[0] = 0.0f; v0.camera[3] = 0.0f; v0.camera[5] = 1.0f; v0.camera[7] = 1.0f;
+        v0.camera[9] = 0.0f; v0.camera[11] = 1.0f; v0.camera[15] = 0.52f;
+        v1.camera[0] = 4.0f; v1.camera[3] = 0.2f; v1.camera[5] = 0.9797959f; v1.camera[7] = 1.0f;
+        v1.camera[9] = 0.2f; v1.camera[11] = 0.9797959f; v1.camera[15] = 0.54f;
+
+        th07_write_view(&v0); th07_capture_view(0);
+        th07_write_view(&v1); th07_capture_view(1);
+        assert(th07_view_valid);
+
+        cfg.predict = 0;
+        assert(th07_place_view(&stock) == 1);
+        struct Th07View placed; th07_read_view(&placed);
+        assert(fabsf(placed.scroll[1] - 15.0f) < 1e-4f && fabsf(placed.camera[0] - 2.0f) < 1e-4f);
+        float dlen = sqrtf(placed.camera[9]*placed.camera[9] + placed.camera[10]*placed.camera[10] + placed.camera[11]*placed.camera[11]);
+        float rlen = sqrtf(placed.camera[12]*placed.camera[12] + placed.camera[13]*placed.camera[13] + placed.camera[14]*placed.camera[14]);
+        float dot = placed.camera[9]*placed.camera[12] + placed.camera[10]*placed.camera[13] + placed.camera[11]*placed.camera[14];
+        assert(fabsf(dlen - 1.0f) < 1e-5f && fabsf(rlen - 1.0f) < 1e-5f && fabsf(dot) < 1e-5f);
+        th07_write_view(&stock);
+
+        cfg.predict = 1;
+        assert(th07_place_view(&stock) == 1);
+        th07_read_view(&placed);
+        assert(fabsf(placed.scroll[1] - 25.0f) < 1e-4f && fabsf(placed.camera[0] - 6.0f) < 1e-4f);
+        dlen = sqrtf(placed.camera[9]*placed.camera[9] + placed.camera[10]*placed.camera[10] + placed.camera[11]*placed.camera[11]);
+        rlen = sqrtf(placed.camera[12]*placed.camera[12] + placed.camera[13]*placed.camera[13] + placed.camera[14]*placed.camera[14]);
+        dot = placed.camera[9]*placed.camera[12] + placed.camera[10]*placed.camera[13] + placed.camera[11]*placed.camera[14];
+        assert(fabsf(dlen - 1.0f) < 1e-5f && fabsf(rlen - 1.0f) < 1e-5f && fabsf(dot) < 1e-5f);
+
+        th07_write_view(&saved_view);
+        th07_view_previous = saved_prev; th07_view_current = saved_cur; th07_view_valid = saved_valid;
+        cfg.predict = saved_predict; cfg.enemy_interp = saved_interp;
+        g_refresh = saved_refresh; g_speed_pct = saved_speed; th07_alpha = saved_alpha;
+        *(const void**)(TH07_STAGE + 0x49c) = saved_stage_data;
+        *(uint32_t*)0x62f648 = saved_flags;
+        *(uint8_t*)0x62627c = saved_pause;
+    }
+    puts("PASS: TH07 uniform draw phase, active focus-marker association, subpixel vertices and predicted 3D camera");
+}
+
+static void test_th08_phase2b(void) {
+    /* D9: per-frame dyadic partition sums to exact 1.0 on every frame at all rates,
+       matches timing.c bit-for-bit on multiples of 60, and flags only the frame's last tick. */
+    int saved_sub = cfg.substep, saved_rate = g_logic_rate, saved_major = g_major;
+    int saved_fixed = cfg.fixed_substep, saved_subtick = cfg.subtick_input;
+    static const int rates[] = {60, 120, 144, 160, 165, 240, 360};
+    cfg.substep = 1;
+    for (size_t r = 0; r < sizeof rates / sizeof *rates; ++r) {
+        set_logic_rate(rates[r]);
+        schedule_reset_here();
+        g_tick = 1;
+        for (int frame = 0; frame < 60; ++frame) {
+            if (frame > 0) advance_tick();
+            assert(g_major);
+            th08_frame_begin();
+            unsigned n = th08_frame_ticks;
+            assert(n >= 1 && n < 32);
+            float sum = 0.0f;
+            int last_hits = 0;
+            for (unsigned j = 0; j < n; ++j) {
+                if (j > 0) {
+                    advance_tick();
+                    assert(!g_major);
+                    if (th08_frame_idx + 1 < th08_frame_ticks) ++th08_frame_idx;
+                    th08_frame_step_update();
+                }
+                float f = th08_slice_dt();
+                assert(f > 0.0f && f <= 1.0f);
+                if (rates[r] % 60 == 0) assert(f == g_dt);
+                sum += f;
+                int last = th08_is_last_tick();
+                assert(last == (j + 1 == n));
+                last_hits += last;
+                double a = th08_alpha();
+                if (rates[r] > 60) {
+                    assert(a > 0.0 && a <= 1.0);
+                    if (last) assert(a == 1.0);
+                }
+            }
+            assert(sum == 1.0f && last_hits == 1);
+        }
+    }
+
+    /* R7a: fixed_substep=1 with subtick_input=0 must NOT enable forward player prediction lead. */
+    {
+        int saved_interp = cfg.enemy_interp, saved_pred = cfg.predict, saved_refresh = g_refresh, saved_speed = g_speed_pct;
+        int saved_guard = th08_guard_failed;
+        int saved_sub_en[MAX_NODE_CLASSES]; memcpy(saved_sub_en, g_sub_enabled, sizeof saved_sub_en);
+        for (size_t i = 0; i < g_class_count; ++i) g_sub_enabled[i] = 1;
+        uint64_t saved_t = th08_tick, saved_wt = th08_world_tick, saved_pt = th08_player_tick;
+        cfg.enemy_interp = 1; cfg.predict = 1; cfg.substep = 1; cfg.fixed_substep = 1; cfg.subtick_input = 0;
+        g_refresh = 120; g_speed_pct = 100; g_logic_rate = 120; th08_guard_failed = 0;
+        th08_tick = th08_world_tick = th08_player_tick = 10;
+        assert(!th08_player_sub() && th08_projectiles_sub());
+        th08_frame_lead(0.5);
+        assert(!th08_lead_on);
+        /* R7b: player VM classification distinguishes body (1), pinned effects (2), options (3). */
+        assert(th08_player_vm(TH08_PLAYER + 0x10) == 1);
+        assert(th08_player_vm(TH08_PLAYER + 0x40c) == 3);
+        assert(th08_player_vm(TH08_PLAYER + 0x40c + 3 * 0x2f4) == 3);
+        memcpy(g_sub_enabled, saved_sub_en, sizeof saved_sub_en);
+        cfg.enemy_interp = saved_interp; cfg.predict = saved_pred; g_refresh = saved_refresh; g_speed_pct = saved_speed;
+        th08_guard_failed = saved_guard; th08_tick = saved_t; th08_world_tick = saved_wt; th08_player_tick = saved_pt;
+    }
+
+    /* R15: TH08 3D camera renormalizes direction (+0x63b8 = at[12..14]) and right (+0x63c4 = at[15..17]). */
+    {
+        float saved_cam[TH08_CAM_N], saved_prev[TH08_CAM_N], saved_cur[TH08_CAM_N];
+        th08_camera_read(saved_cam);
+        memcpy(saved_prev, th08_cam_prev, sizeof saved_prev);
+        memcpy(saved_cur, th08_cam_cur, sizeof saved_cur);
+        uint64_t saved_t = th08_tick, saved_ct = th08_cam_tick;
+        int saved_cv = th08_cam_valid, saved_guard = th08_guard_failed, saved_interp = cfg.enemy_interp;
+        int saved_pred = cfg.predict, saved_refresh = g_refresh, saved_speed = g_speed_pct;
+        double saved_phase = th08_phase;
+
+        float c0[TH08_CAM_N] = {0}, c1[TH08_CAM_N] = {0};
+        c0[6] = 0.0f; c0[8] = 1.0f; c0[10] = 1.0f; c0[12] = 0.0f; c0[14] = 1.0f; c0[21] = 0.52f;
+        c1[6] = 0.25f; c1[8] = 0.9682458f; c1[10] = 1.0f; c1[12] = 0.25f; c1[14] = 0.9682458f; c1[21] = 0.52f;
+        cfg.enemy_interp = 1; cfg.predict = 0; cfg.substep = 0; g_refresh = 120; g_speed_pct = 100;
+        th08_guard_failed = 0; th08_phase = 0.5; th08_tick = 5;
+        th08_camera_write(c0); th08_camera_tick();
+        th08_tick = 6;
+        th08_camera_write(c1); th08_camera_tick();
+        assert(th08_cam_valid);
+        assert(th08_camera_place() == 1);
+        float placed[TH08_CAM_N]; th08_camera_read(placed);
+        float dlen = sqrtf(placed[12]*placed[12] + placed[13]*placed[13] + placed[14]*placed[14]);
+        float rlen = sqrtf(placed[15]*placed[15] + placed[16]*placed[16] + placed[17]*placed[17]);
+        float dot = placed[12]*placed[15] + placed[13]*placed[16] + placed[14]*placed[17];
+        assert(fabsf(dlen - 1.0f) < 1e-5f && fabsf(rlen - 1.0f) < 1e-5f && fabsf(dot) < 1e-5f);
+        th08_camera_restore();
+
+        th08_camera_write(saved_cam);
+        memcpy(th08_cam_prev, saved_prev, sizeof saved_prev);
+        memcpy(th08_cam_cur, saved_cur, sizeof saved_cur);
+        th08_tick = saved_t; th08_cam_tick = saved_ct; th08_cam_valid = saved_cv;
+        th08_guard_failed = saved_guard; cfg.enemy_interp = saved_interp; cfg.predict = saved_pred;
+        g_refresh = saved_refresh; g_speed_pct = saved_speed; th08_phase = saved_phase;
+    }
+
+    cfg.substep = saved_sub; cfg.fixed_substep = saved_fixed; cfg.subtick_input = saved_subtick;
+    set_logic_rate(saved_rate); g_major = saved_major;
+    th08_frame_ticks = 1; th08_frame_idx = 0; th08_slice_u = UNITS_PER_FRAME; th08_frame_elapsed_u = UNITS_PER_FRAME;
+    puts("PASS: TH08 per-frame dyadic partition, player-vs-bullet phase lock, option class, and camera unit vectors");
+}
+
+static void test_phase2b_render_core(void) {
+    /* R1: parent-chain child VM offsetting, ignore-parent-pos mask, cycle guard, direct conflict preservation. */
+    const struct GameProfile* real = g_game;
+    struct GameProfile game = *real;
+    game.draw.vm_parent_off = 0x40;
+    game.draw.vm_parent_flags_off = 0x1c;
+    game.draw.vm_ignore_parent_pos_mask = 0x8000;
+    g_game = &game;
+
+    uint8_t root[0x80] = {0}, child[0x80] = {0}, grand[0x80] = {0}, cyc_a[0x80] = {0}, cyc_b[0x80] = {0};
+    float* rpos = (float*)(root + 0x20);
+    rpos[0] = 100.0f; rpos[1] = 200.0f; rpos[2] = 0.0f;
+    *(uint8_t**)(child + 0x40) = root;
+    *(uint8_t**)(grand + 0x40) = child;
+    *(uint8_t**)(cyc_a + 0x40) = cyc_b;
+    *(uint8_t**)(cyc_b + 0x40) = cyc_a;
+
+    clear_sprite_offsets();
+    const float delta[3] = {-12.0f, 6.0f, 0.0f};
+    queue_sprite_offset(root, 0x20, delta);
+
+    struct SpritePositionOverride p1, p2;
+    sprite_position_begin(child, &p1);
+    assert(p1.entry && rpos[0] == 88.0f && rpos[1] == 206.0f);
+    sprite_position_end(&p1);
+    assert(rpos[0] == 100.0f && rpos[1] == 200.0f);
+
+    /* Multi-level grandchild walks up to root. */
+    sprite_position_begin(grand, &p1);
+    assert(p1.entry && rpos[0] == 88.0f && rpos[1] == 206.0f);
+    /* Nested draw of child while root is already offset must NOT double-apply. */
+    sprite_position_begin(child, &p2);
+    assert(!p2.entry && rpos[0] == 88.0f && rpos[1] == 206.0f);
+    sprite_position_end(&p2);
+    assert(rpos[0] == 88.0f && rpos[1] == 206.0f);
+    sprite_position_end(&p1);
+    assert(rpos[0] == 100.0f && rpos[1] == 200.0f);
+
+    /* Ignore-parent-pos mask blocks child AND its descendants from inheriting root's offset. */
+    *(uint32_t*)(child + 0x1c) = 0x8000;
+    sprite_position_begin(child, &p1);
+    assert(!p1.entry && rpos[0] == 100.0f);
+    sprite_position_begin(grand, &p1);
+    assert(!p1.entry && rpos[0] == 100.0f);
+    *(uint32_t*)(child + 0x1c) = 0;
+
+    /* Cycle in unregistered VMs terminates cleanly. */
+    sprite_position_begin(cyc_a, &p1);
+    assert(!p1.entry);
+
+    /* Direct conflicting registration on child stays invalidated (does not fall back to parent). */
+    const float d1[3] = {1.0f, 0.0f, 0.0f}, d2[3] = {2.0f, 0.0f, 0.0f};
+    queue_sprite_offset(child, 0x20, d1);
+    queue_sprite_offset(child, 0x20, d2);
+    sprite_position_begin(child, &p1);
+    assert(!p1.entry && rpos[0] == 100.0f);
+    clear_sprite_offsets();
+
+    /* R11: interp_phase() matches cumulative MODE_SUB motion with zero 1-subtick lag at all rates,
+       and g_pass_cut freezes enemy_interp mid-frame without creeping or snapping on pause. */
+    if (real->queue_enemy_sprites && real->addr.anm_get_vm) {
+        uint32_t enemy_data[0x6380 / sizeof(uint32_t)] = {0};
+        uint32_t em_data[0x200 / sizeof(uint32_t)] = {0};
+        uint8_t* enemy = (uint8_t*)enemy_data;
+        uint8_t* em = (uint8_t*)em_data;
+        uintptr_t node[] = {(uintptr_t)enemy, 0};
+        uint32_t elist = game.layout.enemy_list ? game.layout.enemy_list : 0x68;
+        *(uintptr_t*)(em + elist) = (uintptr_t)node;
+        float spr[0x600 / sizeof(float)] = {0};
+        void* vmtab[] = {NULL, spr};
+        uint8_t* am = (uint8_t*)vmtab;
+        game.addr.enemy_manager = (uintptr_t)&em;
+        game.addr.anm_manager = (uintptr_t)&am;
+        game.addr.anm_get_vm = (uintptr_t)(game.anm_get_vm_ecx ? test_enemy_vm_lookup_ecx : test_enemy_vm_lookup_edx);
+        /* Wire enemy's first ANM id for any profile with layouts in test_runner.h. */
+        static const struct { unsigned id; size_t ids, vm_pos; } ls[] = {
+            {11, 0x111c, 0x3e8}, {12, 0x1120, 0x430}, {13, 0x130c, 0x574},
+            {14, 0x1314, 0x59c}, {15, 0x1330, 0x5ec}, {16, 0x1330, 0x5e0}, {18, 0x1350, 0x5f0}
+        };
+        size_t li = 0;
+        while (li < sizeof ls / sizeof *ls && ls[li].id != real->identity->id) ++li;
+        if (li < sizeof ls / sizeof *ls) {
+            *(int*)(enemy + ls[li].ids) = 1;
+            float* spos = (float*)((uint8_t*)spr + ls[li].vm_pos);
+            float* epos = (float*)(enemy + game.layout.enemy_position);
+            cfg.substep = cfg.enemy_interp = 1;
+            static const int rates[] = {120, 144, 160, 165, 240, 360};
+            for (size_t r = 0; r < sizeof rates / sizeof *rates; ++r) {
+                set_logic_rate(rates[r]);
+                reset_enemy_interp();
+                g_pass_cut = 0; g_skip_update = 0;
+                epos[0] = 0.0f; spos[0] = 0.0f;
+                g_major = 1;
+                enemy_interp(0.0);
+                float sub_x = 0.0f, prev_x = 0.0f, min_s = 1e9f, max_s = 0.0f;
+                int samples = 0;
+                for (int t = 0; t < 24; ++t) {
+                    advance_tick();
+                    if (g_major) epos[0] += 10.0f;
+                    sub_x += 10.0f * g_dt;
+                    enemy_interp(interp_phase());
+                    float shown_x = epos[0];
+                    struct SpritePositionOverride po;
+                    sprite_position_begin((const uint8_t*)spr, &po);
+                    shown_x += spos[0];
+                    sprite_position_end(&po);
+                    assert(fabsf(shown_x - sub_x) < 1e-3f);
+                    if (t >= 3) {
+                        float step = shown_x - prev_x;
+                        if (step < min_s) min_s = step;
+                        if (step > max_s) max_s = step;
+                        ++samples;
+                    }
+                    prev_x = shown_x;
+                }
+                assert(samples >= 15 && min_s > 0.0f && max_s / min_s < 1.15f);
+            }
+            /* Mid-frame pause freeze at 120 Hz: hold exact sub-pixel across minor and major paused ticks. */
+            set_logic_rate(120);
+            reset_enemy_interp();
+            g_pass_cut = 0; g_skip_update = 0;
+            epos[0] = 0.0f; spos[0] = 0.0f;
+            g_major = 1; enemy_interp(0.0);
+            advance_tick(); epos[0] = 10.0f;
+            enemy_interp(interp_phase()); /* alpha = 0.5 -> shown_x = 5.0 */
+            struct SpritePositionOverride po;
+            sprite_position_begin((const uint8_t*)spr, &po);
+            assert(fabsf((epos[0] + spos[0]) - 5.0f) < 1e-4f);
+            sprite_position_end(&po);
+            /* Pause starts mid-frame on minor tick: must stay frozen at 5.0 (no creep to 10.0). */
+            advance_tick(); assert(!g_major);
+            g_pass_cut = 1;
+            enemy_interp(interp_phase());
+            sprite_position_begin((const uint8_t*)spr, &po);
+            assert(fabsf((epos[0] + spos[0]) - 5.0f) < 1e-4f);
+            sprite_position_end(&po);
+            /* Still paused on next major tick: must NOT snap to 10.0 either. */
+            advance_tick(); assert(g_major);
+            enemy_interp(interp_phase());
+            sprite_position_begin((const uint8_t*)spr, &po);
+            assert(fabsf((epos[0] + spos[0]) - 5.0f) < 1e-4f);
+            sprite_position_end(&po);
+            /* Unpaused on next major tick: resumes smoothly (10 -> 20, alpha = 0.5 -> 15.0). */
+            g_pass_cut = 0; epos[0] = 20.0f;
+            enemy_interp(interp_phase());
+            sprite_position_begin((const uint8_t*)spr, &po);
+            assert(fabsf((epos[0] + spos[0]) - 15.0f) < 1e-4f);
+            sprite_position_end(&po);
+            reset_enemy_interp();
+            set_logic_rate(60); g_pass_cut = 0; g_major = 1; g_dt = 1.0f;
+        }
+    }
+    g_game = real;
+    puts("PASS: parent-VM child interpolation, zero-lag end-of-tick phase, and mid-frame pause freeze");
 }
 
 int main(int argc,char**argv) {
@@ -363,6 +736,33 @@ int main(int argc,char**argv) {
        the replay round-trip drives a real sub-step switch and needs a real class. */
     int subs = sim && g_class_count;
     test_fixed_quad();test_schedule();test_calling_conventions();test_speed_sites();test_movement_residual();test_replay_parser();test_scale_rect();test_snap_client();test_menu_key();test_typing_block();
+    test_enemy_sprite_placement();
+    test_phase2b_render_core();
+    if (id->id == 7) {
+        const D3DVIEWPORT9 playfield = {32, 16, 384, 448, 0.0f, 1.0f};
+        const D3DVIEWPORT9 full_window = {0, 0, 640, 480, 0.0f, 1.0f};
+        D3DVIEWPORT9 saved = *TH07_VIEWPORT;
+        int skip = g_skip_update;
+        th07_viewport_before_draw = playfield;
+        g_skip_update = 1;
+        *TH07_VIEWPORT = full_window;
+        void* saved_manager = TH07_ANM;
+        uint8_t* manager = calloc(1, TH07_ANM_CURRENT_TEXTURE + sizeof(void*));
+        assert(manager);
+        TH07_ANM = manager;
+        void** cached_texture = (void**)(manager + TH07_ANM_CURRENT_TEXTURE);
+        *cached_texture = manager;
+        assert(th07_update(NULL) == 1);
+        assert(!memcmp(TH07_VIEWPORT, &playfield, sizeof playfield));
+        assert(!*cached_texture);
+        TH07_ANM = saved_manager;
+        free(manager);
+        *TH07_VIEWPORT = saved;
+        g_skip_update = skip;
+        puts("PASS: TH07 extra draws restore the viewport and invalidate the unbound texture");
+        test_th07_motion();
+    }
+    if (id->id == 8) test_th08_phase2b();
     if (sim && g_game->runner_wrap) test_runner_wrapped();   /* the game keeps its own runner: no list, lock or ending of ours */
     else if (sim) { test_runner();test_runner_undescribed();test_runner_tail(); }
     else puts("SKIP: the shared runner (this game's simulation is not described)");
@@ -422,9 +822,13 @@ int main(int argc,char**argv) {
         dump(argv[2],".patches.json",w,n);free(w);
     }
     char info[1024];snprintf(info,sizeof info,
-        "{\"stub_base\":%u,\"major\":%u,\"factor\":%u,\"logical\":%u,\"residual\":%u,\"ptf_prev\":%u,\"ptf_cur\":%u,\"xmm_scratch\":%u}",
+        "{\"stub_base\":%u,\"major\":%u,\"factor\":%u,\"logical\":%u,\"residual\":%u,\"ptf_prev\":%u,\"ptf_cur\":%u,"
+        "\"xmm_scratch\":%u,\"player_timer_zero\":%u,\"player_timer_prev_frame\":%u,\"site_census\":%u,"
+        "\"size_cycle_key\":%u,\"external\":%u}",
         (unsigned)g_stub_mem,(unsigned)&g_major,(unsigned)&g_factor,(unsigned)&g_logical,
-        (unsigned)g_move_residual,(unsigned)&g_ptf_prev,(unsigned)&g_ptf_cur,(unsigned)g_xmm_scratch);
+        (unsigned)g_move_residual,(unsigned)&g_ptf_prev,(unsigned)&g_ptf_cur,(unsigned)g_xmm_scratch,
+        (unsigned)&player_timer_zero,(unsigned)&g_player_timer_prev_frame,(unsigned)g_site_census,
+        (unsigned)&cfg.size_cycle_key,(unsigned)&g_external);
     /* this game's own switches, by INI key, so a stub test can flip them */
     for(size_t i=0;i<g_game->toggle_count;++i) {
         size_t n=strlen(info)-1;

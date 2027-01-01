@@ -21,6 +21,7 @@ static int ticks_sliced(void);
 static float  g_dt = 1.0f;         /* game frames per tick for SUB nodes */
 static unsigned g_tick = 0;        /* sub-tick counter */
 static float g_ptf_prev, g_ptf_cur;   /* player state timer (float) before/after the last Player node call */
+static int g_player_timer_prev_frame; /* defined/used by site_helpers.c; reset on stage start */
 static float g_move_residual[2];
 static unsigned g_stat_tex_done, g_stat_tex_redone; static size_t g_tex_bytes;   /* texscale.c */
 static int g_dim_frame_done, g_dim_ingame_frames, g_dim_available, g_dim_trace_frames, g_dim_trace_n;
@@ -36,6 +37,7 @@ static unsigned g_stat_skipped;
 static unsigned g_last_units = 0;  /* units of the previous tick */
 static unsigned g_prev_frame = 0;  /* frame index (within the 60-frame cycle) of the previous tick */
 static int    g_major = 1;         /* this tick is a frame boundary */
+static int    g_pass_cut = 0;      /* last update pass was cut early (pause/menu break) */
 static double g_phase = 0;         /* position of this tick inside the current frame, [0,1) */
 static float  g_logical = 1.0f;    /* the game's own notion of game speed (1.0, or ECL slow-mo) */
 static float  g_factor = 1.0f;     /* factor of the node currently running (1 or dt) */
@@ -106,6 +108,15 @@ static void advance_tick(void) {
     if (g_units_total >= 60u * UNITS_PER_FRAME) g_units_total -= 60u * UNITS_PER_FRAME; /* every R ticks (1 s) exactly */
     g_tick++;
 }
+/* End-of-tick interpolation phase relative to the current frame boundary. Sub-stepped
+   systems (player, bullets) integrate by g_dt during this tick and finish at g_phase + g_dt;
+   interpolated 60 Hz entities sample the same end-of-tick point so they do not lag one
+   sub-tick behind. At non-60-multiple rates (144/165 Hz), a boundary-straddling tick has
+   g_phase + g_dt slightly above 1.0, which keeps steps uniform instead of clamping flat. */
+static double interp_phase(void) {
+    if (!cfg.substep || g_logic_rate == 60) return 1.0;
+    return g_phase + (double)g_dt;
+}
 /* Restart the sub-step sequence so that the current (frame boundary) tick is the first tick of the canonical
    sequence for this rate. Used at the first frame of every stage: the sub-step pattern within a frame then only
    depends on the frame number, which makes a recording and its playback run the same sequence of steps
@@ -113,6 +124,7 @@ static void advance_tick(void) {
 static void schedule_reset_here(void) {
     memset(g_move_residual, 0, sizeof g_move_residual);
     g_ptf_prev = g_ptf_cur = 0;
+    g_player_timer_prev_frame = 0;
     if (!cfg.substep || g_logic_rate == 60) return;
     g_units_acc = 60u * UNITS_PER_FRAME;
     unsigned u = g_units_acc / (unsigned)g_logic_rate;
@@ -128,13 +140,16 @@ static void schedule_to_frame(unsigned f) {
     if (!cfg.substep || g_logic_rate == 60) return;
     float residual[2]; memcpy(residual, g_move_residual, sizeof residual);
     float ptf_prev = g_ptf_prev, ptf_cur = g_ptf_cur;
+    int pt_prev_frame = g_player_timer_prev_frame;
     unsigned tick = g_tick;
     schedule_reset_here();
     memcpy(g_move_residual, residual, sizeof residual); g_ptf_prev = ptf_prev; g_ptf_cur = ptf_cur;
+    g_player_timer_prev_frame = pt_prev_frame;
     g_tick = tick ? tick : 1; g_major = 1;
     f %= 60;
     for (unsigned k = 0; f && k < 60000; ++k) {
         advance_tick();
         if (g_major && g_prev_frame == f) break;
     }
+    g_tick = tick ? tick : 1;
 }

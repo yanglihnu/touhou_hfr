@@ -48,3 +48,62 @@ def run(start,*stop):
     pc=u.reg_read(UC_X86_REG_EIP)
     assert pc in ends,f'Unexpected endpoint {pc:x}, wanted {[hex(x) for x in ends]}'
     return pc
+
+
+def check_player_dispatch(start, table, tail):
+    cases = [ri(table + state * 4) for state in range(5)]
+    for major in (0, 1):
+        for state, entry in enumerate(cases):
+            reset(major)
+            u.reg_write(UC_X86_REG_EAX, state)
+            registers = [u.reg_read(reg) for reg in regs]
+            flags = u.reg_read(UC_X86_REG_EFLAGS)
+            assert run(start, *cases, tail) == (entry if major or state == 1 else tail)
+            assert [u.reg_read(reg) for reg in regs] == registers
+            assert u.reg_read(UC_X86_REG_ESP) == STACK
+            assert u.reg_read(UC_X86_REG_EFLAGS) == flags
+    print('PASS: player state dispatch on boundary and minor ticks')
+
+
+def check_player_death_timer(tick, timer_end, reg, state_off, cur_off, compare, effect, skip):
+    speed = ARENA + 0x800
+    for state in (0, 1, 3, 4):
+        for major in (0, 1):
+            reset(major)
+            player = u.reg_read(reg)
+            wi(player + state_off, state)
+            wi(player + cur_off + 8, speed)
+            wf(speed, 0.25)
+            run(tick, timer_end)
+            assert rf(player + cur_off + 4) == (float(major) if state == 3 else 0.25)
+
+    for rate, logical in ((60, 1), (144, 1), (160, 1), (160, 0.5), (360, 1)):
+        reset()
+        player = u.reg_read(reg)
+        wi(player + state_off, 2)
+        wi(player + cur_off + 8, speed)
+        wi(meta['player_timer_prev_frame'], 0)
+        wf(meta['logical'], logical)
+        # Start on frame 2, where a sub-stepped timer would skip frame three at 144 Hz
+        # and present it twice at 160 Hz. Sample the death script before each boundary tick.
+        starts = [i * 60 * 256 // rate for i in range(rate + 1)]
+        expected = 0.0
+        pulses = []
+        for i, start in enumerate(starts[:-1]):
+            if start < 2 * 256:
+                continue
+            major = start // 256 != starts[i - 1] // 256
+            wi(meta['major'], int(major))
+            if major and run(compare, effect, skip) == effect:
+                pulses.append(expected)
+            wf(speed, logical * (starts[i + 1] - start) / 256)
+            u.emu_start(BOOT, BOOT + 2)  # reinitialise the FPU before running this part of the tail
+            run(tick, timer_end)
+            if major:
+                expected += logical
+            assert rf(player + cur_off + 4) == expected
+            assert ri(player + cur_off) == int(expected)
+            if expected == 5:
+                break
+        assert expected == 5 and pulses == [3], (rate, logical, pulses)
+    print('PASS: death and stage-clear timers and one frame-three effect at 60/144/160/360 Hz')

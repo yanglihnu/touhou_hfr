@@ -20,14 +20,39 @@
   "description": "add dword ptr [ebx + 0x300c], eax"
  },
  {
+  "address": "0x4052dd",
+  "bytes": "83 f8 07 75 58",
+  "description": "Interp3::step modes 7 / 0x11 (D2C)"
+ },
+ {
   "address": "0x408070",
   "bytes": "83 ec 08 53 55 8b e9",
   "description": "sub esp, 8; push ebx; push ebp; mov ebp, ecx"
  },
  {
+  "address": "0x408a4b",
+  "bytes": "b8 01 00 00 00",
+  "description": "bullet state 2->1 spawn promotion (D6)"
+ },
+ {
   "address": "0x408cbc",
   "bytes": "8b 43 04 85 c0",
   "description": "mov eax, dword ptr [ebx + 4]; test eax, eax"
+ },
+ {
+  "address": "0x40aac0",
+  "bytes": "e8 4b e7 04 00",
+  "description": "bullet ex_wrap_x constant -1 (D1)"
+ },
+ {
+  "address": "0x40ab4e",
+  "bytes": "e8 bd e6 04 00",
+  "description": "bullet ex_wrap_y constant -1 (D1)"
+ },
+ {
+  "address": "0x40ad49",
+  "bytes": "d9 86 48 04 00 00",
+  "description": "bullet ex_moveto vel /= g_factor (D2B)"
  },
  {
   "address": "0x4169d0",
@@ -58,6 +83,11 @@
   "address": "0x4239a1",
   "bytes": "dc 05 30 81 49 00",
   "description": "fadd qword ptr [0x498130]"
+ },
+ {
+  "address": "0x424c2c",
+  "bytes": "fe c0 88 46 68",
+  "description": "LaserManager deferred-deletion counter (D11)"
  },
  {
   "address": "0x425de0",
@@ -170,6 +200,11 @@
   "description": "push ebx; mov ebx, eax; mov eax, dword ptr [ebx + 0x920]"
  },
  {
+  "address": "0x43108e",
+  "bytes": "ff 24 85 a4 1b 43 00",
+  "description": "player state dispatch"
+ },
+ {
   "address": "0x4312c6",
   "bytes": "83 be 48 09 00 00 03",
   "description": "cmp dword ptr [esi + 0x948], 3"
@@ -195,14 +230,29 @@
   "description": "fld dword ptr [edi - 0x20]; mov eax, dword ptr [esp + 0x10]; fadd dword ptr [eax]; fstp dword ptr [eax]; fld dword ptr [edi - 0x18]; fadd dword ptr [edi - 0x1c]; fstp dword ptr [edi - 0x1c]"
  },
  {
+  "address": "0x4315e4",
+  "bytes": "8b 57 2c 8b 4f 34 89 57 28",
+  "description": "dmgvol countdown timer (S4)"
+ },
+ {
+  "address": "0x4316c8",
+  "bytes": "8b 86 48 09 00 00",
+  "description": "invuln blink timer read (C9)"
+ },
+ {
+  "address": "0x4319c5",
+  "bytes": "8b 8e 50 09 00 00",
+  "description": "player state timer's speed pointer"
+ },
+ {
   "address": "0x431ab6",
   "bytes": "8b 86 48 09 00 00",
   "description": "mov eax, dword ptr [esi + 0x948]"
  },
  {
-  "address": "0x4343fc",
-  "bytes": "e8 0f 4e 02 00",
-  "description": "call 0x459210"
+  "address": "0x431b15",
+  "bytes": "e8 66 28 00 00",
+  "description": "fire_bullets call site (S5)"
  },
  {
   "address": "0x434562",
@@ -215,9 +265,9 @@
   "description": "fld dword ptr [esi + 0xc]; fadd dword ptr [esi + 0x10]"
  },
  {
-  "address": "0x434814",
-  "bytes": "3b 87 44 09 00 00",
-  "description": "cmp eax, dword ptr [edi + 0x944]"
+  "address": "0x434724",
+  "bytes": "8b 4c 24 14 8b 56 e4 89 11 8b 4e ec",
+  "description": "shot timer tick (S2)"
  },
  {
   "address": "0x434e30",
@@ -289,6 +339,22 @@
   "description": "fstp dword ptr [0x4a7948]"
  },
  {
+  "address": "0x44f92a",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x44f938",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x44f946",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x44f954",
+  "bytes": "d9 fc"
+ },
+ {
   "address": "0x452420",
   "bytes": "83 ec 18 d9 05 40 7f 49 00",
   "description": "sub esp, 0x18; fld dword ptr [0x497f40]"
@@ -314,6 +380,11 @@
   "description": "sub esp, 0x104"
  },
  {
+  "address": "0x459265",
+  "bytes": "e8 76 d2 02 00",
+  "description": "Timer::add scaled-path ftol (D5)"
+ },
+ {
   "address": "0x45959c",
   "bytes": "d9 43 0c 8b f3 d8 03 d9 1b d9 43 10 d8 43 04 d9 5b 04 d9 43 14 d8 43 08 d9 5b 08",
   "description": "fld dword ptr [ebx + 0xc]; mov esi, ebx; fadd dword ptr [ebx]; fstp dword ptr [ebx]; fld dword ptr [ebx + 0x10]; fadd dword ptr [ebx + 4]; fstp dword ptr [ebx + 4]; fld dword ptr [ebx + 0x14]; fadd dword ptr [ebx + 8]; fstp dword ptr [ebx + 8]"
@@ -332,5 +403,10 @@
   "address": "0x451ef0",
   "bytes": "8b 90 04 04 00 00",
   "description": "sprite VM draw, wrapped for dimming"
+ },
+ {
+  "address": "0x42908a",
+  "bytes": "f7 05 b4 92 4c 00 00 00 80 00 74 1c",
+  "description": "native F10 size-cycle guard (W1)"
  }
 ]

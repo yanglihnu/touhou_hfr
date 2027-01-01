@@ -8,8 +8,14 @@ struct FixedClock {double next;};
    capped at the presentation rate over 60. */
 static int fixed_clock_step_at(struct FixedClock* clock,double now,double frequency,int rate,int speed_pct,double* phase) {
     double step=frequency/(60.0*(speed_pct>0?speed_pct:100)/100.0);
+    if (rate==60 && speed_pct==100) {
+        clock->next=now+step;
+        *phase=0.0;
+        return 1;
+    }
     if (!clock->next || now-clock->next>step*4) clock->next=now;
-    int major=(rate==60 && speed_pct==100) || now>=clock->next;
+    else if (clock->next-now>step) clock->next=now+step;
+    int major=now>=clock->next;
     if (major) clock->next+=step;
     *phase=fmax(0.0,fmin(1.0,(now-(clock->next-step))/step));
     return major;

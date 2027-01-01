@@ -19,6 +19,8 @@
 #include "../game_profile.h"
 #include "th14_family.h"
 
+#define TH14_GAME_SPEED 0x4d8f58
+
 /* Dimming (DEVNOTES_RUNTIME 3b, TH14_DEVNOTES 6). Written from a stage trace, and
    deliberately short: every line below is something the trace actually showed, and the classes
    it cannot yet place are left unclaimed rather than guessed at. `hfr_ui_get(UI_DIM_CLASSES)`
@@ -55,14 +57,18 @@ static const struct SpeedSite th14_speed_sites[] = {
     {0x444a00, 10, SPEED_ONE_PERM, SPEED_SRC_NONE},   /* player reset */
     {0x44df30, 10, SPEED_ONE_PERM, SPEED_SRC_NONE},   /* end-of-stage sequence */
     /* stores 1.0 for the duration of something, and the game restores the raw value after */
-    {0x40da9a, 10, SPEED_ONE_TEMP, SPEED_SRC_NONE},   /* around three slow-motion updates; restored 0x40dac5 */
-    {0x448eb6, 10, SPEED_ONE_TEMP, SPEED_SRC_NONE},   /* pause menu opens; restored 0x449097 */
-    {0x448ff8, 10, SPEED_ONE_TEMP, SPEED_SRC_NONE},   /* pause menu opens; restored 0x44a165 */
-    {0x449eff, 10, SPEED_ONE_TEMP, SPEED_SRC_NONE},   /* pause menu opens; restored 0x44af39 */
-    {0x44a0b5, 10, SPEED_ONE_TEMP, SPEED_SRC_NONE},   /* pause menu opens; restored 0x44b0e5 */
-    {0x46fe8a, 10, SPEED_ONE_TEMP, SPEED_SRC_NONE},   /* a sprite flagged "unaffected by slow-motion" */
+    {0x40da9a, 10, SPEED_ONE_TEMP,      SPEED_SRC_NONE},   /* around three slow-motion updates; restored 0x40dac5 */
+    {0x448eb6, 10, SPEED_PAUSE_SET,     SPEED_SRC_NONE},   /* pause menu opens; restored 0x449097 */
+    {0x448ff8, 10, SPEED_PAUSE_SET,     SPEED_SRC_NONE},   /* pause menu opens; restored 0x44a165 */
+    {0x449eff, 10, SPEED_PAUSE_SET,     SPEED_SRC_NONE},   /* pause menu opens; restored 0x44af39 */
+    {0x44a0b5, 10, SPEED_PAUSE_SET,     SPEED_SRC_NONE},   /* pause menu opens; restored 0x44b0e5 */
+    {0x449097,  8, SPEED_PAUSE_RESTORE, SPEED_SRC_NONE},   /* pause menu closes: restore logical speed */
+    {0x44a165,  8, SPEED_PAUSE_RESTORE, SPEED_SRC_NONE},
+    {0x44af39,  8, SPEED_PAUSE_RESTORE, SPEED_SRC_NONE},
+    {0x44b0e5,  8, SPEED_PAUSE_RESTORE, SPEED_SRC_NONE},
+    {0x46fe8a, 10, SPEED_ONE_TEMP,      SPEED_SRC_NONE},   /* a sprite flagged "unaffected by slow-motion" */
     /* the script instruction that sets the game speed; the value is in xmm0 */
-    {0x429796,  8, SPEED_ECL,      SPEED_SRC_XMM0},
+    {0x429796,  8, SPEED_ECL,           SPEED_SRC_XMM0},
 };
 
 static const struct DimRule th14_dim_rules[] = {
@@ -98,10 +104,10 @@ static const struct DimRule th14_dim_rules[] = {
        a frame (5054 draws), while layer 13 at priority 27 and layer 15 at priority 30 draw
        fifteen and thirteen times a frame, which is a screenful of shots and not a character.
        Layer 14 is the once-a-frame one and stays unfaded, with the focus ring above. */
-    { -1, -1, "pl*.anm",     14, 14, -1, -1, DIM_NONE },       /* the player herself */
-    { -1, -1, "pl*.anm",     13, 15, -1, -1, DIM_PLAYER_SHOTS },
-    { -1, -1, "pl*.anm",     -1, -1, -1, -1, DIM_NONE },       /* anything else of hers */
-    { -1, -1, "effect.anm",  -1, -1, -1, -1, DIM_EFFECTS },
+    { 19, 59, "pl*.anm",     14, 14, -1, -1, DIM_NONE },       /* the player herself */
+    { 19, 59, "pl*.anm",     13, 15, -1, -1, DIM_PLAYER_SHOTS },
+    { 19, 59, "pl*.anm",     -1, -1, -1, -1, DIM_NONE },       /* anything else of hers */
+    { 19, 59, "effect.anm",  -1, -1, -1, -1, DIM_EFFECTS },
 };
 
 /* The replay extension's two ends -- built, checked, and not installed yet (see the site list in
@@ -152,8 +158,67 @@ extern void th14_replay_load_entry(void);
    a whole frame? The bullet's own timer answers it -- prev at +0x13c0 against int at +0x13c4,
    which the manager ticks after every update (0x4171b7). */
 void __cdecl th14_gate_log(uint8_t* b);   /* debug: the bullet promotion gate, defined below */
+/* These calls run with the frame's speed, including ANM code that reads g_factor. */
+static void th14_attack_speed_begin(void) {
+    E(0xff, 0x35); E32((uint32_t)(uintptr_t)&g_factor);
+    E(0xff, 0x35); E32(TH14_GAME_SPEED);
+    E(0xc7, 0x05); E32((uint32_t)(uintptr_t)&g_factor); E32(0x3f800000);
+    E(0xa1); E32((uint32_t)(uintptr_t)&g_logical);
+    E(0xa3); E32(TH14_GAME_SPEED);
+}
+
+static void th14_attack_speed_end(void) {
+    E(0x8f, 0x05); E32(TH14_GAME_SPEED);
+    E(0x8f, 0x05); E32((uint32_t)(uintptr_t)&g_factor);
+}
+
+static void th14_attack_call(uintptr_t call_site, uintptr_t target) {
+    STUB_BEGIN();
+    th14_attack_speed_begin();
+    ECALL(target);
+    th14_attack_speed_end();
+    E(0xc3);
+    site_call(call_site, g_stub_start);
+}
+
+/* A timer using the game-speed pointer takes the full logical step. Preserve the native
+   handling of timers with a different rate pointer or none. */
+static void th14_attack_timer_rate(unsigned reg) {
+    E(0x81, 0xf8 | reg); E32(TH14_GAME_SPEED);
+    E(0x75, 0x05, 0xb8 | reg); E32((uint32_t)(uintptr_t)&g_logical);
+}
+
+/* Shared SSE countdown ceiling helper (D5): when sub-stepping (g_factor != 1.0f) and
+   xmm0 > +0.001f, return (int)(xmm0 - 0.001f) + 1 so decremented timers stay on each integer
+   for a full frame instead of truncating early; preserves xmm0 and all registers except eax.
+   Keeps the 0.001f constant inline on the stack so stubs stay self-contained without .rdata. */
+static uint8_t* th14_emit_sse_countdown_ceil(void) {
+    uint8_t* helper = g_p;
+    E(0x81, 0x3d); E32((uint32_t)(uintptr_t)&g_factor); E32(0x3f800000);
+    uint8_t* je_stock = g_p; E(0x74, 0x00);
+    E(0x83, 0xec, 0x04);                                          /* sub esp,4 */
+    E(0xf3, 0x0f, 0x11, 0x04, 0x24);                              /* movss [esp],xmm0 */
+    E(0x81, 0x3c, 0x24); E32(0x3a83126f);                         /* cmp dword [esp], 0.001f */
+    uint8_t* jle_pop = g_p; E(0x7e, 0x00);
+    E(0x68); E32(0x3a83126f);                                     /* push 0.001f */
+    E(0xf3, 0x0f, 0x5c, 0x04, 0x24);                              /* subss xmm0,[esp] */
+    E(0x83, 0xc4, 0x04);                                          /* add esp,4 */
+    E(0xf3, 0x0f, 0x2c, 0xc0);                                    /* cvttss2si eax,xmm0 */
+    E(0x40);                                                      /* inc eax */
+    E(0xf3, 0x0f, 0x10, 0x04, 0x24);                              /* movss xmm0,[esp] */
+    E(0x83, 0xc4, 0x04);                                          /* add esp,4 */
+    E(0xc3);                                                      /* ret */
+    jle_pop[1] = (uint8_t)(g_p - (jle_pop + 2));
+    E(0x83, 0xc4, 0x04);                                          /* add esp,4 */
+    je_stock[1] = (uint8_t)(g_p - (je_stock + 2));
+    E(0xf3, 0x0f, 0x2c, 0xc0);                                    /* cvttss2si eax,xmm0 */
+    E(0xc3);                                                      /* ret */
+    return helper;
+}
+
 static void th14_install_sites(void) {
     g_p = stub_begin();
+    uint8_t* sse_ceil = th14_emit_sse_countdown_ceil();
 
     /* --- Bullet (0x416700, ESI = bullet): the wait counter [+0x24]-- inside the behaviour
            loop, and the same counter plus the collision countdown [+0xbfc]-- at the end of the
@@ -204,6 +269,113 @@ static void th14_install_sites(void) {
            and the answer is the one stock gets. --- */
     gate_block(0x416877, 12, 0x416c40, 0, -1);
 
+    /* --- D12: Bullet cancel/hit spark drift reads [game_speed] once per cancel -> load g_logical. --- */
+    { static const uintptr_t d12_sites[2] = { 0x416b67, 0x416e8d };
+      for (size_t i = 0; i < 2; ++i) {
+          const uint8_t* exp = site_expected(d12_sites[i], 8);
+          if (!exp) { g_patch_failed = 1; }
+          else {
+              uint8_t b[8]; memcpy(b, exp, 8);
+              uint32_t ptr = (uint32_t)(uintptr_t)&g_logical;
+              memcpy(b + 4, &ptr, 4);
+              patch_bytes(d12_sites[i], b, 8, exp);
+          }
+      } }
+
+    /* --- D2A: ex_moveto frame-0 start_pos capture runs only when ex_timer (+0x1180/+0x1184) changed. --- */
+    STUB_BEGIN();
+    E_timer_unchanged(R_ESI, 0x1180, 0x1184); EJCC(0x84, 0x41a595);
+    ECOPY(0x41a579, 8); EJMP(0x41a581); site_hook(0x41a579, 8);
+
+    /* --- D2B: ex_moveto velocity = P(t+dt) - pos, then Bullet::update integrates pos += vel * speed;
+           divide vel by g_factor so each sub-tick lands on exact P(t+dt). xmm1/xmm2 live, xmm0/xmm3 dead. --- */
+    STUB_BEGIN();
+    E(0x81, 0x3d); E32((uint32_t)(uintptr_t)&g_factor); E32(0x3f800000);
+    { uint8_t* je = g_p; E(0x74, 0x00);
+      E(0xf3, 0x0f, 0x10, 0x05); E32((uint32_t)(uintptr_t)&g_factor);
+      static const uint32_t voff[3] = { 0xbcc, 0xbd0, 0xbd4 };
+      for (int i = 0; i < 3; ++i) {
+          E(0xf3, 0x0f, 0x10, 0x9e); E32(voff[i]);                /* movss xmm3,[esi+off] */
+          E(0xf3, 0x0f, 0x5e, 0xd8);                              /* divss xmm3,xmm0 */
+          E(0xf3, 0x0f, 0x11, 0x9e); E32(voff[i]);                /* movss [esi+off],xmm3 */
+      }
+      je[1] = (uint8_t)(g_p - (je + 2)); }
+    ECOPY(0x41a617, 8); EJMP(0x41a61f); site_hook(0x41a617, 8);
+
+    /* --- D2C: Interp3::step (0x409cc4) and Interp1::step (0x414205) modes 7 & 0x11 scale by g_factor. --- */
+    STUB_BEGIN();
+    E(0x83, 0xf9, 0x07);                                          /* cmp ecx,7 */
+    { uint8_t* jne7 = g_p; E(0x75, 0x00);
+      E(0xf3, 0x0f, 0x10, 0x0d); E32((uint32_t)(uintptr_t)&g_factor); /* movss xmm1,[g_factor] */
+      for (uint8_t k = 0; k < 3; ++k) {
+          E(0xf3, 0x0f, 0x10, 0x46, (uint8_t)(0x0c + 4 * k));     /* movss xmm0,[esi+0xc+4k] */
+          E(0xf3, 0x0f, 0x59, 0xc1);                              /* mulss xmm0,xmm1 */
+          E(0xf3, 0x0f, 0x58, 0x46, (uint8_t)(4 * k));            /* addss xmm0,[esi+4k] */
+          E(0xf3, 0x0f, 0x11, 0x46, (uint8_t)(4 * k));            /* movss [esi+4k],xmm0 */
+          E(0xf3, 0x0f, 0x11, 0x46, (uint8_t)(0x30 + 4 * k));     /* movss [esi+0x30+4k],xmm0 */
+      }
+      EJMP(0x409f57);
+      jne7[1] = (uint8_t)(g_p - (jne7 + 2)); }
+    E(0x83, 0xf9, 0x11);                                          /* cmp ecx,0x11 */
+    EJCC(0x85, 0x409db7);                                         /* jne other modes */
+    E(0xf3, 0x0f, 0x10, 0x0d); E32((uint32_t)(uintptr_t)&g_factor);
+    for (uint8_t k = 0; k < 3; ++k) {
+        E(0xf3, 0x0f, 0x10, 0x46, (uint8_t)(0x24 + 4 * k));       /* vel */
+        E(0xf3, 0x0f, 0x59, 0xc1);                                /* * g_factor */
+        E(0xf3, 0x0f, 0x58, 0x46, (uint8_t)(4 * k));              /* + cur */
+        E(0xf3, 0x0f, 0x11, 0x46, (uint8_t)(4 * k));              /* -> cur */
+        E(0xf3, 0x0f, 0x11, 0x46, (uint8_t)(0x30 + 4 * k));       /* -> cached_out */
+        E(0xf3, 0x0f, 0x10, 0x46, (uint8_t)(0x0c + 4 * k));       /* acc */
+        E(0xf3, 0x0f, 0x59, 0xc1);                                /* * g_factor */
+        E(0xf3, 0x0f, 0x58, 0x46, (uint8_t)(0x24 + 4 * k));       /* + vel */
+        E(0xf3, 0x0f, 0x11, 0x46, (uint8_t)(0x24 + 4 * k));       /* -> vel */
+    }
+    EJMP(0x409f57); site_hook(0x409cc4, 5);
+
+    STUB_BEGIN();
+    E(0x83, 0xf9, 0x07);                                          /* cmp ecx,7 */
+    { uint8_t* jne7 = g_p; E(0x75, 0x00);
+      E(0xf3, 0x0f, 0x10, 0x0d); E32((uint32_t)(uintptr_t)&g_factor);
+      E(0xf3, 0x0f, 0x10, 0x46, 0x04);                            /* movss xmm0,[esi+4] */
+      E(0xf3, 0x0f, 0x59, 0xc1);                                  /* mulss xmm0,xmm1 */
+      E(0xf3, 0x0f, 0x58, 0x06);                                  /* addss xmm0,[esi] */
+      E(0xf3, 0x0f, 0x11, 0x06);                                  /* movss [esi],xmm0 */
+      E(0xf3, 0x0f, 0x11, 0x46, 0x10);                            /* movss [esi+0x10],xmm0 */
+      EJMP(0x41421c);
+      jne7[1] = (uint8_t)(g_p - (jne7 + 2)); }
+    E(0x83, 0xf9, 0x11);                                          /* cmp ecx,0x11 */
+    EJCC(0x85, 0x41424b);
+    E(0xf3, 0x0f, 0x10, 0x0d); E32((uint32_t)(uintptr_t)&g_factor);
+    E(0xf3, 0x0f, 0x10, 0x46, 0x0c);                              /* vel */
+    E(0xf3, 0x0f, 0x59, 0xc1);                                    /* * g_factor */
+    E(0xf3, 0x0f, 0x58, 0x06);                                    /* + cur */
+    E(0xf3, 0x0f, 0x11, 0x06);                                    /* -> cur */
+    E(0xf3, 0x0f, 0x11, 0x46, 0x10);                              /* -> cached_out */
+    E(0xf3, 0x0f, 0x10, 0x46, 0x04);                              /* acc */
+    E(0xf3, 0x0f, 0x59, 0xc1);                                    /* * g_factor */
+    E(0xf3, 0x0f, 0x58, 0x46, 0x0c);                              /* + vel */
+    E(0xf3, 0x0f, 0x11, 0x46, 0x0c);                              /* -> vel */
+    E(0xf3, 0x0f, 0x10, 0x46, 0x10);                              /* return value in xmm0 */
+    EJMP(0x41421c); site_hook(0x414205, 5);
+
+    /* --- D5: Timer::dec (0x4115d7) and 7 inlined Bullet/Laser countdown timers use ceiling rounding. --- */
+    STUB_BEGIN();
+    ECALL((uintptr_t)sse_ceil); ECOPY(0x4115d7 + 4, 5); EJMP(0x4115d7 + 9);
+    site_hook(0x4115d7, 9);
+    { static const uintptr_t d5_sites[7] = {
+          0x4169ca, 0x416a68, 0x41a890, 0x43bf4d, 0x43c167, 0x440a52, 0x440ce6
+      };
+      for (size_t i = 0; i < 7; ++i) {
+          STUB_BEGIN();
+          ECALL((uintptr_t)sse_ceil); ECOPY(d5_sites[i] + 4, 8); EJMP(d5_sites[i] + 12);
+          site_hook(d5_sites[i], 12);
+      } }
+
+    /* --- D11: LaserManager deferred-deletion counter increments only on frame boundary ticks. --- */
+    STUB_BEGIN();
+    E_not_major(); E(0x74, 0x0d);
+    ECOPY(0x43a590, 13); EJMP(0x43a590 + 13); site_hook(0x43a590, 13);
+
     /* --- Lasers (the manager's list walk at 0x43a570, behind the callback 0x43a6a0; four laser
            classes whose vtables are at 0x4be2fc, 0x4be364, 0x4be3cc and 0x4be434, updated through
            `[vtable+0x10]`). This system needed almost nothing: every laser's motion multiplies by
@@ -234,6 +406,26 @@ static void th14_install_sites(void) {
     E(0xb9); E32((uint32_t)(uintptr_t)&g_factor);   /* mov ecx,&g_factor */
     EJMP(0x43a610); site_hook(0x43a603, 13);
 
+    /* Each laser class counts [esi+0x5b4]-- once per call and grazes whenever
+       graze_timer.int % 3 == 0 ([esi+0x30]) without checking prev != int ([esi+0x2c]). */
+    gate_block(0x43bf5f, 8, 0x43bf70, 0, -1);       /* LaserLine: [esi+0x5b4]-- */
+    gate_block(0x43e07d, 8, 0x43e08e, 0, -1);       /* LaserBeam: [esi+0x5b4]-- */
+    gate_block(0x440a64, 8, 0x440a75, 0, -1);       /* LaserCurve: [esi+0x5b4]-- */
+    { static const struct { uintptr_t addr, skip; } G[] = {
+          { 0x43c389, 0x43c3a1 },                   /* LaserLine::check_hit */
+          { 0x43e3eb, 0x43e403 },                   /* LaserBeam::check_hit */
+          { 0x440efa, 0x440e88 },                   /* LaserCurve::check_hit */
+      };
+      for (size_t i = 0; i < sizeof G / sizeof *G; ++i) {
+          STUB_BEGIN();
+          ECOPY(G[i].addr, 3);                      /* mov eax,[esi+0x30] */
+          E(0x3b, 0x46, 0x2c);                      /* cmp eax,[esi+0x2c] */
+          EJCC(0x84, G[i].skip);                    /* same frame as previous sub-tick: skip graze */
+          ECOPY(G[i].addr + 3, 6);                  /* cdq; mov ecx,3 */
+          EJMP(G[i].addr + 9);                      /* -> idiv ecx */
+          site_hook(G[i].addr, 9);
+      } }
+
     /* --- Items (0x438550 behind the callback 0x439750, EDI = item, stride 0xc18, timer prev
            +0xbc8 / integer +0xbcc / float +0xbd0 / rate +0xbd4, ticked in the per-item tail at
            0x438d0c). Everything about an item's motion is already right: the velocity is
@@ -263,6 +455,18 @@ static void th14_install_sites(void) {
     EJCC(0x8f, 0x438d96);                           /* jg: still waiting */
     EJMP(0x43864a); site_hook(0x438631, 25);
 
+    /* --- C7: Item magnet acceleration (+0.2f per frame) scaled by g_factor at both sites. --- */
+    { static const uintptr_t c7_sites[2] = { 0x43892f, 0x438a93 };
+      for (size_t i = 0; i < 2; ++i) {
+          STUB_BEGIN();
+          E(0xf3, 0x0f, 0x11, 0x0d); E32((uint32_t)(uintptr_t)&g_xmm_scratch); /* save xmm1 */
+          E(0xf3, 0x0f, 0x10, 0x0d); E32(0x4c1968);                            /* movss xmm1,[0.2f] */
+          E(0xf3, 0x0f, 0x59, 0x0d); E32((uint32_t)(uintptr_t)&g_factor);      /* mulss xmm1,[g_factor] */
+          E(0xf3, 0x0f, 0x58, 0xc1);                                           /* addss xmm0,xmm1 */
+          E(0xf3, 0x0f, 0x10, 0x0d); E32((uint32_t)(uintptr_t)&g_xmm_scratch); /* restore xmm1 */
+          EJMP(c7_sites[i] + 8); site_hook(c7_sites[i], 8);
+      } }
+
     /* --- Player (0x44dbd0 behind the callback 0x44ec60, EDI = player). The life-state machine
            dispatches on [+0x684] through a table at 0x44ebf4: state 1 is alive and is the only
            one whose body belongs at the display's rate. The other four are the death, respawn
@@ -285,23 +489,13 @@ static void th14_install_sites(void) {
     movement_cvttss(0x44d774, 0x8f, 0x604, R_ECX, 0);
     movement_cvttss(0x44d77c, 0x87, 0x608, R_EAX, 1);
 
-    /* --- Invincibility blink: "the state timer's integer changed, and is a multiple of 3" ->
-           flash (0x44e16f). The game asks the question with its own prev/int pair, which under
-           sub-stepping is true on exactly one tick of the frame, so the flash would be set for a
-           sixth of a frame and cleared for the rest. Ask it of the timer's float instead, before
-           and after this tick's Player call, which is what g_ptf_prev/g_ptf_cur are: that is
-           true on every tick, and the "multiple of 3" then holds for a whole frame, as it did.
-           TH13 replaces the identical guard at 0x446888 for the same reason. --- */
-    STUB_BEGIN();
-    E(0x50, 0xa1); E32((uint32_t)(uintptr_t)&g_ptf_prev);
-    E(0x3b, 0x05); E32((uint32_t)(uintptr_t)&g_ptf_cur); E(0x58);
-    EJCC(0x84, 0x44e1a5);                           /* unchanged: the game's own je target */
-    E(0x8b, 0x87); E32(0x690);                      /* mov eax,[edi+0x690] -- what follows divides it */
-    EJMP(0x44e17d); site_hook(0x44e16f, 14);
+    /* The blink reads the life-state timer before that frame's tick. Keep its native
+       integer test and hold the resulting sprite state between frame boundaries. */
+    gate_block(0x44e16f, 6, 0x44e1a5, 0, -1);
 
     /* --- The focus counter [+0x1830c]++ once per frame (0x44d924); the option-gather laser
            reads it against 30 at 0x44da0d. --- */
-    gate_block(0x44d924, 6, 0x44d92a, R_EDI, 0x68c);
+    gate_block(0x44d924, 6, 0x44d92a, 0, -1);
 
     /* --- The options chase the player by a fixed proportion of the remaining distance each
            frame (0x44d9aa: (target - pos) * [+0x182bc] / 100, with the blend at 30). An
@@ -310,7 +504,7 @@ static void th14_install_sites(void) {
            instead of trailing her. Run the approach on frame boundaries only. The tail from
            0x44db3d, which puts the option's position into its sprite VM, still runs every tick.
            That leaves the options moving in 60 Hz steps while the player does not; making them
-           smooth means interpolating between the two frame positions, the way `place_enemy`
+           smooth means interpolating between the two frame positions, as the enemy sprites
            already does for enemies, and that is a separate piece of work. --- */
     STUB_BEGIN();
     E_not_major(); EJCC(0x84, 0x44db3d);            /* minor tick: no approach this tick */
@@ -347,109 +541,45 @@ static void th14_install_sites(void) {
     site_call(0x454b40, th14_replay_load_entry);
 
 
-    /* --- The player's shot array carries two rates the update applies itself, outside the
-           MotionState and outside any timer: `[-0x64] += [-0x60]` and `[-0x5c] += [-0x58]` from
-           the loop cursor (shot +0x14 += +0x18, and the angle +0x1c += +0x20, wrapped). Nothing
-           multiplies them by the game speed, so sub-stepped they advance six times a frame -- and
-           for a homing shot that is an aim that converges six times as fast, which lands shots
-           that would have missed. It reads as the player doing slightly more damage, which is
-           how it was noticed. TH13 has the same pair and the same fix at 0x443691. --- */
+    /* S12: Player speed_mod = 1.0f reset runs once per frame so bomb slowdown survives minor ticks. */
+    gate_block(0x44dfd1, 10, 0x44dfdb, 0, -1);
+
+    /* Enemy hit tests run at 60 Hz. Step the damage volumes at the same rate so their motion,
+       size, angle and hit timers all describe the same native frame. */
+    gate_block(0x44dff6, 5, 0x44e0fa, 0, -1);
     STUB_BEGIN();
-    E(0xf3, 0x0f, 0x10, 0x43, 0xa0);                /* movss xmm0,[ebx-0x60] */
-    E(0xf3, 0x0f, 0x59, 0x05); E32((uint32_t)(uintptr_t)&g_factor);
-    E(0xf3, 0x0f, 0x58, 0x43, 0x9c);                /* addss xmm0,[ebx-0x64] */
-    EJMP(0x44e029); site_hook(0x44e01f, 10);
+    th14_attack_speed_begin();
+    ECALL(0x403cd0);
+    ECOPY(0x44e017, 3);                             /* lea ecx,[ebx-0x4c] */
+    ECALL(0x403df0);
+    th14_attack_speed_end();
+    EJMP(0x44e01f); site_hook(0x44e012, 13);
 
     STUB_BEGIN();
-    E(0xf3, 0x0f, 0x10, 0x43, 0xa8);                /* movss xmm0,[ebx-0x58] */
-    E(0xf3, 0x0f, 0x59, 0x05); E32((uint32_t)(uintptr_t)&g_factor);
-    E(0xf3, 0x0f, 0x58, 0x43, 0xa4);                /* addss xmm0,[ebx-0x5c] */
-    EJMP(0x44e04a); site_hook(0x44e040, 10);
+    ECOPY(0x44e08d, 9);                             /* copy the current integer to prev and load the rate */
+    th14_attack_timer_rate(R_EAX);
+    EJMP(0x44e096); site_hook(0x44e08d, 9);
 
-    /* --- Player shots against enemies (0x451400, called by the enemy with its position and
-           radius). Two guards in it, and both are the reason a sub-stepped player stops doing
-           damage; TH13 has the same pair at 0x446888 and 0x4436b4.
-
-           The first is at the top of the function: "the player's state timer integer did not
-           change -> return 0". Sub-stepped, that integer changes on one tick of the six and the
-           enemy code runs on the boundary tick, so on most rates it never changed on the tick
-           that asked -- and nothing the player fired ever hit anything. Ask the question of the
-           timer's float before and after this tick's Player call instead. --- */
+    /* Enemy damage uses the life-state timer's native integer crossing. A float change
+       on each sub-tick let damage through on frames that stock skips during slow motion. */
     STUB_BEGIN();
-    E(0x50, 0xa1); E32((uint32_t)(uintptr_t)&g_ptf_prev);
-    E(0x3b, 0x05); E32((uint32_t)(uintptr_t)&g_ptf_cur); E(0x58);
-    EJCC(0x85, 0x451463);                           /* changed: the game's own jne target */
-    EJMP(0x451458);                                 /* unchanged: its fall-through, return 0 */
-    site_hook(0x451450, 8);
+    E_not_major(); E(0x75, 0x0d);
+    E(0xf3, 0x0f, 0x10, 0x0d); E32(0x4c19fc);      /* movss xmm1,[1.0f] for the following timer */
+    EJMP(0x44e942);
+    ECOPY(0x44e8d5, 6);                             /* mov ecx,[edi+0x698] (life-state timer rate) */
+    th14_attack_timer_rate(R_ECX);
+    EJMP(0x44e8db); site_hook(0x44e8d5, 6);
 
-    /* --- The second guard is per shot, inside that function's loop over the 256 shots at
-           player+0xde28: "this shot's timer integer changed this tick, and is a multiple of the
-           shot's interval" (0x4514ce). That is the shot's hit cadence in frames, and it is
-           asked on the boundary tick, so the integer has to change on the boundary tick and
-           nowhere else. The timer is ticked in the player's own tail (0x44e08d, a countdown by
-           its rate pointer, which is the game speed); sub-stepped it crosses a whole number on
-           whichever tick the float happens to reach one, and at 360 Hz, where dt is not exact in
-           float32, that is never the boundary tick.
-
-           So tick it by the logical speed on the boundary tick -- one whole frame, which is what
-           the unmodified game does -- and leave it alone on the others, with prev already set to
-           the integer so the guard reads "unchanged". The total per frame is the same, and the
-           shot's lifetime is still the same number of frames. --- */
+    /* Keep the firing cooldown, fire/reset logic and weapon pass together. The shot cycle
+       spends an entire frame on its rewind. The weapon callbacks also apply per-call
+       acceleration, homing and damage changes. Both must see the original 60 Hz cadence. */
     STUB_BEGIN();
-    E(0x8b, 0x43, 0xfc);                            /* mov eax,[ebx-4]  (the integer) */
-    E(0x89, 0x43, 0xf8);                            /* mov [ebx-8],eax  (prev = integer) */
-    E_not_major(); EJCC(0x84, 0x44e0dd);            /* minor tick: no countdown, eax is the int */
-    E(0xb8); E32((uint32_t)(uintptr_t)&g_logical);  /* mov eax,&g_logical -- one frame's worth */
-    EJMP(0x44e096); site_hook(0x44e08d, 13);
-
-    /* --- The shot cycle, and why Reimu stopped firing while the button was held.
-
-           The player's shooting is one timer at [+0x18338] (prev/int/float/rate), driven by
-           0x450fb0. Pressing shoot starts it at 0, every integer it passes through fires that
-           step of the pattern (0x450ed0 takes the integer as its argument), and when it reaches
-           14 with the button still held the cycle is rewound by 14 and starts again.
-
-           The rewind is `timer_rewind` at 0x414420, and it multiplies the amount by the timer's
-           rate before subtracting it -- `mulss xmm1, xmm2` with xmm1 the rate and xmm2 the
-           negated count. The rate is the game speed, which sub-stepped is a sixth. So the cycle
-           did not rewind by 14, it rewound by 14/6: the timer fell from 14 to about 11.7 and
-           climbed straight back, and the only pattern steps that ever came round again were 12
-           and 13. Releasing and pressing the button sets the timer to -1 and then to 0, which is
-           why tapping fired a burst and holding fired one or two shots and then nothing.
-
-           A rewind is a discrete reset of a cycle, not a frame's worth of anything, so it takes
-           the logical speed and not the sub-step fraction. Swap the timer's rate pointer for the
-           duration of the call and put it back: 0x414420 has exactly one caller in the game, so
-           there is nothing else to think about, and at 60 Hz g_logical is what the rate already
-           holds, which makes the site bit-identical with sub-stepping off. --- */
-    STUB_BEGIN();
-    E(0xff, 0x76, 0x0c);                            /* push dword [esi+0xc]  (the rate pointer) */
-    E(0xc7, 0x46, 0x0c); E32((uint32_t)(uintptr_t)&g_logical);   /* mov [esi+0xc],&g_logical */
-    E(0x6a, 0x0e);                                  /* push 0xe */
-    ECALL(0x414420);                                /* timer_rewind, which pops its own argument */
-    E(0x8f, 0x46, 0x0c);                            /* pop dword [esi+0xc]   (put it back) */
-    EJMP(0x451021); site_hook(0x45101a, 7);
-
-    /* --- The player's weapons (0x100 of them at player+0x6c8, walked by 0x451380, each updated
-           by 0x4510b0 which calls its type's update and then ticks its own timer at 0x45131b).
-           That timer's integer is what every weapon type's update asks "did it change, and is it
-           a multiple of N" -- the cadence on which a weapon fires, retargets and drives the
-           damage volume it owns in the shot array. It is the same rule as the shot timer one
-           line above, and for the same reason: whatever the weapon does on that tick is read by
-           the enemy once a frame, on the frame boundary, so the integer has to cross there.
-
-           Advance it by the logical speed on the boundary tick and not at all on the others,
-           writing the integer and the float back unchanged so nothing else notices. The weapon's
-           own motion is a MotionState stepped every tick by 0x4510b0, so this does not make the
-           broom or the options move in steps. --- */
-    STUB_BEGIN();
-    E(0x8b, 0x46, 0x1c);                            /* mov eax,[esi+0x1c]  (the integer) */
-    E(0x89, 0x46, 0x18);                            /* mov [esi+0x18],eax  (prev = integer) */
-    E_not_major(); E(0x75, 0x0a);                   /* boundary tick: advance */
-    E(0xf3, 0x0f, 0x10, 0x46, 0x20);                /* movss xmm0,[esi+0x20] */
-    EJMP(0x45135f);                                 /* ... and store both back unchanged */
-    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);  /* mov ecx,&g_logical -- one frame's worth */
-    EJMP(0x451328); site_hook(0x45131b, 13);
+    E_not_major(); EJCC(0x84, 0x44ebda);
+    ECOPY(0x44e99f, 6);                             /* mov ecx,[edi+0x6c0] (firing cooldown rate) */
+    th14_attack_timer_rate(R_ECX);
+    EJMP(0x44e9a5); site_hook(0x44e99f, 6);
+    th14_attack_call(0x44ea46, 0x450fb0);
+    th14_attack_call(0x44ebd5, 0x451380);
 
     /* --- Debug only: count what the shot-versus-enemy test does, because "the player fires and
            nothing dies" has four possible answers inside one function and guessing between them
@@ -462,15 +592,15 @@ static void th14_install_sites(void) {
            reason the speed stubs save it: the runtime is built with -mfpmath=sse and the C
            function is free to use any of it. */
         STUB_BEGIN();
+        E(0x9c); E(0x60);                           /* pushfd; pushad (before sub esp so flags stay intact) */
         E(0x81, 0xec, 0x80, 0x00, 0x00, 0x00);      /* sub esp,0x80 */
         for (unsigned n = 0; n < 8; ++n) E(0x0f, 0x11, (uint8_t)(0x44 | (n << 3)), 0x24, (uint8_t)(n * 16));
-        E(0x9c); E(0x60);                           /* pushfd; pushad */
         E(0x56);                                    /* push esi */
         ECALL((uintptr_t)th14_gate_log);
         E(0x83, 0xc4, 0x04);                        /* add esp,4 */
-        E(0x61); E(0x9d);                           /* popad; popfd */
         for (unsigned n = 0; n < 8; ++n) E(0x0f, 0x10, (uint8_t)(0x44 | (n << 3)), 0x24, (uint8_t)(n * 16));
         E(0x81, 0xc4, 0x80, 0x00, 0x00, 0x00);      /* add esp,0x80 */
+        E(0x61); E(0x9d);                           /* popad; popfd */
         ECOPY(0x41686a, 7); EJMP(0x416871); site_hook(0x41686a, 7);
 
         STUB_BEGIN();
@@ -487,9 +617,7 @@ static void th14_install_sites(void) {
         EJMP(0x45174a);
         EJMP(0x4514d9); site_hook(0x4514ce, 11);
 
-        /* The two that measure damage rather than opportunity: how many shots get past the
-           geometry, and the total damage applied. The guards above turned out to reject nothing
-           in this game, so counting them was counting the wrong thing. */
+        /* Count contact and applied damage after the timing and geometry checks. */
         STUB_BEGIN();
         E_count(6, "land");
         E(0x8b, 0x45, 0x24);                        /* mov eax,[ebp+0x24] */
@@ -520,40 +648,47 @@ static void th14_install_sites(void) {
     LOG("TH14 site patches installed (%u bytes of stubs)", (unsigned)g_stub_used);
 }
 
-/* Enemy sprites, for the render interpolation. Enemies keep stock 60 Hz logic -- their scripts
-   are the game, and stepping an ECL interpreter six times a frame is not a thing to do -- so what
-   moves smoothly is their sprites, placed every tick between the last two frame positions. TH13
-   does the same.
-
-   The enemy keeps a sub-object at +0x11f0 holding the position (+0x44), the 14 ANM VM ids
-   (+0x124), the sprite offsets (+0x164, three floats each) and the parent slot of each sprite
-   (+0x224); flags at +0x4054 (enemy +0x5244), 0x04000000 = the sprite positions are absolute.
-   Read off the game's own placement, which is 0x424810, called as `lea ecx,[ebx+0x11f0]` from the
-   enemy update at 0x42476b and 0x4247ef -- and the id array's address comes out the same from two
-   directions, because that update also reaches it as `lea esi,[ebx+0x1314]`, and 0x11f0 + 0x124
-   is 0x1314. The VM position is at +0x59c (TH13: +0x574) and a parent's contribution is read from
-   its VM at +0x3c, the same three words TH13 uses. */
-static const struct Th14EnemySprites th14_enemy_sprites = { 0x11f0, 0x124, 0x164, 0x224, 0x4000000, 0x167, 0x0f };
-static void th14_place_enemy(uint8_t* e, uint8_t* am, uint32_t flags, const float* R) {
-    th14_family_place_enemy(&th14_enemy_sprites, e, am, flags, R);
+/* The native placement path at 0x424810 supplies the ANM positions. */
+static void th14_queue_enemy_sprites(uint8_t* enemy, uint8_t* am, const float delta[3]) {
+    queue_anm_sprites(am, (const int*)(enemy + 0x11f0 + 0x124), 14, 0x59c, delta);
 }
 
-/* The player's options, for the same render interpolation as the enemies and for the same
-   reason. They chase her by a fixed proportion of the remaining distance each frame (0x44d9aa,
-   thirty percent), and an exponential approach run six times a frame closes eighty-eight percent
-   of the gap instead of thirty -- the options would sit on her rather than trail her, which is a
-   gameplay difference, not a cosmetic one. So the approach stays on the frame boundary (the hook
-   at 0x44d9a1) and what moves smoothly is the sprites.
-
-   Eight options of 0xe4 at player+0xd6ec: active flag at +0x00, position as fixed point in 1/128
-   of a pixel at +0x5c and +0x60, and the two ANM VM ids at +0xb0 and +0xb4 -- read off the loop's
-   own tail at 0x44db3d, which writes exactly these two VMs' positions from exactly these two
-   integers, scaled by the 1/128 at 0x4c1900, with z zero. The game writes them every tick from
-   the position it last settled on; this runs after the pass and writes the interpolated one. */
 static struct Th14OptionState th14_opt[8];
-static unsigned th14_opt_frames;
-static void th14_place_options(uint8_t* am, float alpha, int capture) {
-    th14_family_place_options(0xd6ec, 0xe4, 8, 0x167, th14_opt, &th14_opt_frames, am, alpha, capture);   /* VM position +0x59c */
+static struct Th14WeaponPose {
+    int vm_id;
+    uint64_t frame;
+    float last[2], motion[2];
+} th14_weapon_pose[256];
+
+static void th14_queue_option_sprites(uint8_t* am, float alpha, int capture) {
+    /* The option loop at 0x44db3d places both VMs from the position at option +0x5c. */
+    th14_family_queue_options(0xd6ec, 0xe4, 8, 0x59c, th14_opt, am, alpha, capture);
+
+    /* 0x4510b0 copies each weapon's position at +0x54 into its sprite. Interpolate it
+       during drawing so that the simulation continues to see the native position. */
+    const uint8_t* player = g_game->addr.player ? *(uint8_t**)g_game->addr.player : NULL;
+    if (!player) return;
+    for (int i = 0; i < 256; ++i) {
+        const uint8_t* weapon = player + 0x6c8 + i * 0xd0;
+        int id = *(const int*)(weapon + 0x14);
+        struct Th14WeaponPose* pose = &th14_weapon_pose[i];
+        if (!id || !*(const int*)(weapon + 0x98)) { pose->vm_id = 0; continue; }
+        if (capture || pose->vm_id != id || pose->frame != g_sprite_frame) {
+            const float* position = (const float*)(weapon + 0x54);
+            int continuous = capture && pose->vm_id == id && pose->frame == g_sprite_frame - 1;
+            for (int axis = 0; axis < 2; ++axis) {
+                pose->motion[axis] = continuous ? position[axis] - pose->last[axis] : 0.0f;
+                pose->last[axis] = position[axis];
+            }
+            pose->vm_id = id;
+            pose->frame = g_sprite_frame;
+        }
+        float dx = pose->motion[0], dy = pose->motion[1];
+        if (fabsf(alpha - 1.0f) < 1e-6f || (dx == 0.0f && dy == 0.0f)) continue;
+        if (!isfinite(dx) || !isfinite(dy) || fabsf(dx) > 48.0f || fabsf(dy) > 48.0f) continue;
+        const float delta[3] = { dx * (alpha - 1.0f), dy * (alpha - 1.0f), 0.0f };
+        queue_anm_sprites(am, &id, 1, 0x59c, delta);
+    }
 }
 
 /* A per-frame fingerprint for the replay-desync trace, debug only.
@@ -739,12 +874,14 @@ static const struct node_class th14_classes[] = {
     { 0x455e60, MODE_FRAME, "ReplaySpeed"     },   /* priority 30: fast-forward only; it never advances the replay */
 };
 
+static const uintptr_t th14_sprite_round_sites[4] = { 0x4757ba, 0x4757c8, 0x4757d6, 0x4757e4 };
+
 static const struct GameProfile th14_profile = {
     .identity = &game_identities[GI_TH14],
     .addr = {
         /* The game speed, which is also the sub-step factor: `th14_speed_sites` below is the
            other half of describing it, and the two are only correct together. */
-        .speed = 0x4d8f58,
+        .speed = TH14_GAME_SPEED,
         .device = 0x4d8f68,
         .window_flags = 0x4f7a54,
         .misc_flags = 0x4f5815,          /* a byte: whether the runner locks */
@@ -770,8 +907,7 @@ static const struct GameProfile th14_profile = {
            "\\ShanghaiAlice", then "\\th14", then a separator. TH14 keeps its replays there
            as TH13 does, so the bare "th14_01.rpy" the saver is handed is not a path. */
         .data_dir = 0x4f5a45,
-        /* The player, and the callback the runner watches so that it can read the state
-           timer's float before and after every Player call (layout.player_timer). */
+        /* The player and its update callback. */
         .player = 0x4db67c, .player_callback = 0x44ec60,
         /* The sprite/ANM manager, which is also what the batch flush takes, and its "the VM
            with this id" accessor -- which takes the manager in ECX here, where TH10-13 take it
@@ -784,6 +920,7 @@ static const struct GameProfile th14_profile = {
            puts its replay speed-control patch (0x455e82, inside the playback one). */
         .record_callback = 0x455e40, .playback_callback = 0x455e50,
         .update_runner = 0x4db51c,
+        .gm_callback = 0x436d70, .game_manager = 0x4db558,
         .frame_fn = 0x46a950,
         .remove_node = 0x401630,
         .crit = 0x4f56d0,
@@ -802,6 +939,7 @@ static const struct GameProfile th14_profile = {
     .layout = {
         .node_arg = 0x24,        /* as TH13 */
         .runner_next = 0x50, .runner_ending = 0x54,     /* as TH13: the runner keeps the walk's next node in itself */
+        .gm_pause_flags = 0x80,
         .input_width = 4, .input_size = 0x248, .autofocus_frames = 10,
         /* The player's life-state timer: prev +0x68c, integer +0x690, float +0x694, and its
            rate pointer at +0x698 -- which the constructor points at the game speed (0x44dd2a),
@@ -844,11 +982,15 @@ static const struct GameProfile th14_profile = {
        still wrapped, which is what makes the debug draw trace run, which is what will supply
        the priority and the rules. The sprite VM draw is not described yet either, so the
        per-VM rules stay inert; dimming.c already treats both as optional. */
-    .install_sites = th14_install_sites, .place_enemy = th14_place_enemy, .place_options = th14_place_options,
+    .install_sites = th14_install_sites, .queue_enemy_sprites = th14_queue_enemy_sprites,
+    .replay_revision = 3,
+    .mask_minor_player_edges = 1,
+    .queue_option_sprites = th14_queue_option_sprites,
     .trace_state = th14_trace_state, .trace_dump = th14_trace_dump,
     .anm_get_vm_ecx = 1,
     .speed_sites = th14_speed_sites, .speed_site_count = sizeof th14_speed_sites / sizeof *th14_speed_sites,
     .classes = th14_classes, .class_count = sizeof th14_classes / sizeof *th14_classes,
+    .sprite_round_sites = th14_sprite_round_sites, .sprite_round_count = 4,
     .draw = { .dispatch = 0x40141a, .dispatch_len = 8, .node_reg = R_EDI, .prio_off = 0,
               .flush_fn = 0x475eb0, .flush_reg = R_ECX, .flush_this = 0x4f56cc,
               .world_prio = 19, .rules = th14_dim_rules,
@@ -866,6 +1008,7 @@ static const struct GameProfile th14_profile = {
                  found rather than TH13's numbers being assumed. The script index is left
                  unknown -- no rule here needs one, and the dump the trace prints stops just
                  short of where TH13's sits. */
-              .vm_anm_off = 0x30, .vm_layer_off = 0x24, .vm_script_off = 0 },
+              .vm_anm_off = 0x30, .vm_layer_off = 0x24, .vm_script_off = 0,
+              .vm_parent_off = 0x594, .vm_parent_flags_off = 0x1c, .vm_ignore_parent_pos_mask = 0x8000 },
     .d3dx = "d3dx9_43.dll",
 };

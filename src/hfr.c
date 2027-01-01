@@ -27,6 +27,7 @@
 #include "backends/d3d9.c"
 #include "backends/d3d8.c"
 #include "ui/overlay.c"
+#include "games/th07.c"
 #include "games/th08.c"
 #include "games/th10.c"
 #include "games/th11.c"

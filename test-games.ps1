@@ -24,7 +24,7 @@
     while the game is the foreground window; losing focus aborts that step, not the run.
 
 .PARAMETER Root
-    Folder holding the "(TH08) ...", "(TH10) ..." game folders. Default: this script's folder.
+    Folder holding the "(TH08) ..." or "[th08] ..." game folders. Default: this script's folder.
 
 .PARAMETER Repo
     A checkout of the repository, for the expected signature counts (tools\th*_signatures.json)
@@ -73,6 +73,7 @@ if ($Cases) { $Cases = @($Cases | ForEach-Object { $_ -split ',' } | ForEach-Obj
 #        player's movement off [hfr] subtick_input, so substep=0 alone leaves it off 60 Hz.
 # Shots: debug=1 reports shots per game frame, so the shot cycle can be judged.
 $Traits = @{
+    TH07 = @{ Demo = $true;  Stage = $true;  Fixed = $true; NativeTicks = $true;  Shots = $false }
     TH08 = @{ Demo = $false; Stage = $true;  Fixed = $true;  Shots = $false }
     TH10 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
     TH11 = @{ Demo = $true;  Stage = $true;  Fixed = $false; Shots = $false }
@@ -310,12 +311,14 @@ function Get-Shot($proc) {
     if (-not $CanDraw) { return $null }
     try {
         $h = Get-GameWindow $proc
+        if ($h -eq [IntPtr]::Zero -or [Hfr.Win]::GetForegroundWindow() -ne $h) { return $null }
         $r = New-Object Hfr.Win+RECT; $p = New-Object Hfr.Win+POINT
         if (-not [Hfr.Win]::GetClientRect($h, [ref]$r) -or $r.Right -lt 16 -or $r.Bottom -lt 16) { return $null }
         [void][Hfr.Win]::ClientToScreen($h, [ref]$p)
         $bmp = New-Object System.Drawing.Bitmap($r.Right, $r.Bottom, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         $gfx = [System.Drawing.Graphics]::FromImage($bmp)
         $gfx.CopyFromScreen($p.X, $p.Y, 0, 0, $bmp.Size); $gfx.Dispose()
+        if ([Hfr.Win]::GetForegroundWindow() -ne $h) { $bmp.Dispose(); return $null }
         $data = $bmp.LockBits((New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $bmp.Height)), 'ReadOnly', $bmp.PixelFormat)
         $px = New-Object int[] ($bmp.Width * $bmp.Height)
         [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $px, 0, $px.Length)
@@ -350,11 +353,12 @@ function Invoke-Launch($g, $case, [scriptblock]$body) {
         Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
 
         $started = Get-Date
-        if ($case.Launcher) {
-            [void](Start-Process -FilePath (Join-Path $g.Dir 'touhou_hfr.exe') -WorkingDirectory $g.Dir -PassThru)
-        } else {
-            $ctx.Proc = Start-Process -FilePath $g.Exe -WorkingDirectory $g.Dir -PassThru
-        }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = if ($case.Launcher) { Join-Path $g.Dir 'touhou_hfr.exe' } else { $g.Exe }
+        $psi.WorkingDirectory = $g.Dir
+        $psi.UseShellExecute = $false
+        $launched = [System.Diagnostics.Process]::Start($psi)
+        if (-not $case.Launcher) { $ctx.Proc = $launched }
         $deadline = $started.AddSeconds($LaunchTimeoutSec); $hwnd = [IntPtr]::Zero
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 400
@@ -476,15 +480,17 @@ $BaseBody = {
     [void](Send-Key $proc $VK.F10); Start-Sleep -Milliseconds 800
     $prev = Count-Lines (Read-Log $log) 'window: size cycle'
     Write-Host ("    F10 warm-up: {0}" -f $(if ($prev -gt $before) { 'registered' } else { 'ignored' }))
-    $start = $prev; $sizes = @(); $double = 0
+    $start = $prev; $sizes = @(); $double = 0; $nativeClient = $null
     # One more than a whole cycle (three presets and borderless), so every step is seen.
     $n = [math]::Max($Presses, 5)
     for ($i = 1; $i -le $n; $i++) {
         [void](Set-GameFocus $proc)
         [void](Send-Key $proc $VK.F10); Start-Sleep -Milliseconds 900
-        $now = Count-Lines (Read-Log $log) 'window: size cycle'; $delta = $now - $prev; $prev = $now
+        $cycleLines = @(Read-Log $log | Select-String 'window: size cycle')
+        $now = $cycleLines.Count; $delta = $now - $prev; $prev = $now
         if ($delta -gt 1) { $double++ }
         $size = Get-ClientSize (Get-GameWindow $proc); $sizes += $size
+        if ($delta -eq 1 -and $cycleLines[-1].Line -match '-> 100%$') { $nativeClient = $size }
         Write-Host ("    F10 {0}: +{1} line(s), client {2}" -f $i, $delta, $size)
     }
     $cycles = $prev - $start
@@ -494,7 +500,14 @@ $BaseBody = {
     else                        { $ctx.Cells.F10 = "$cycles/$n"; $ctx.Notes.Add("F10 gave $cycles log lines for $n presses") }
     if ($cycles -gt 0) {
         $distinct = @($sizes | Select-Object -Unique); $desktop = Get-MonitorSize (Get-GameWindow $proc)
-        $odd = @($distinct | Where-Object { @('640x480', '960x720', '1280x960', $desktop, '?') -notcontains $_ })
+        # Client rectangles are in the test process's DPI context. Use the
+        # observed 100% step to check the other percentages in the same units.
+        $expected = @($desktop, '?')
+        if ($nativeClient -match '^(\d+)x(\d+)$') {
+            $nativeWidth = [int]$Matches[1]; $nativeHeight = [int]$Matches[2]
+            $expected += @(100, 150, 200 | ForEach-Object { '{0}x{1}' -f ([int]($nativeWidth * $_ / 100)), ([int]($nativeHeight * $_ / 100)) })
+        }
+        $odd = if ($expected.Count -gt 2) { @($distinct | Where-Object { $expected -notcontains $_ }) }
         # The presets are 100/150/200 % of the game's own resolution, skipping those that do not fit
         # the work area, then borderless. TH14 on can run at 1280x960, where only 100 % fits a
         # 1440-line desktop, so the number of sizes to expect depends on both.
@@ -552,7 +565,7 @@ $BaseBody = {
         $demo = Count-Lines $lines 'replay playback started'
         # Once the demo is playing the simulation is at the replay's 60; before it, the title
         # screen runs at the display's rate unless the game is a fixed-logic one.
-        $ticks = if ($demo -or -not [int](Get-IniValue $ctx.Ini 'hfr' 'substep' 1)) { $null } else { 'target' }
+        $ticks = if ($traits.NativeTicks) { 60 } elseif ($demo -or -not [int](Get-IniValue $ctx.Ini 'hfr' 'substep' 1)) { $null } else { 'target' }
         Test-Stats $ctx 1 $ticks
         if (-not $traits.Demo)  { $ctx.Cells.Demo = 'n/a' }
         elseif ($demo)          { $ctx.Cells.Demo = 'ok' }
@@ -567,8 +580,8 @@ $QuickBody = {
     Start-Sleep -Seconds ([math]::Max(0, $QuickSeconds - 5))
     $shot = Get-Shot $ctx.Proc; Save-Shot $shot "$($ctx.Prefix).png"
     if ($shot -and [Hfr.Pixels]::Spread($shot.Pixels) -lt 4) { $ctx.Cells.Picture = 'BLANK'; $ctx.Notes.Add('the window is one flat colour') } elseif ($shot) { $ctx.Cells.Picture = 'ok' }
-    $substep = [int](Get-IniValue $ctx.Ini 'hfr' 'substep' 1)
-    $ticks = if ($substep) { 'target' } else { $null }
+    $substep = -not $traits.NativeTicks -and [int](Get-IniValue $ctx.Ini 'hfr' 'substep' 1)
+    $ticks = if ($traits.NativeTicks) { 60 } elseif ($substep) { 'target' } else { $null }
     Test-Stats $ctx 0 $ticks ([int]$ctx.Case.Target)
 }
 
@@ -609,8 +622,8 @@ $DriveBody = {
     if ($lost) { $ctx.Notes.Add('the game lost focus while being driven; the rest of this case is not reliable') }
 
     # In a stage the simulation runs at the display's rate when sub-stepping is on.
-    $substep = [int](Get-IniValue $ctx.Ini 'hfr' 'substep' 1)
-    $ticks = if ($substep) { 'target' } else { $null }
+    $substep = -not $traits.NativeTicks -and [int](Get-IniValue $ctx.Ini 'hfr' 'substep' 1)
+    $ticks = if ($traits.NativeTicks) { 60 } elseif ($substep) { 'target' } else { $null }
     Test-Stats $ctx $statsBefore $ticks
     $s = @(Get-Stats (Read-Log $log)) | Select-Object -Skip $statsBefore
     if ($s) { $ctx.Cells.Polls = ($s | Measure-Object -Property Polls -Maximum).Maximum }
@@ -645,8 +658,8 @@ if (-not $OutDir) { $OutDir = Join-Path $Root ('hfr-test-results\' + (Get-Date -
 
 $found = @(); $skipped = @()
 foreach ($dir in (Get-ChildItem -LiteralPath $Root -Directory)) {
-    if ($dir.Name -notmatch '^\((TH\d\d)\)') { continue }
-    $tag = $Matches[1]; $exe = Join-Path $dir.FullName "$($tag.ToLower()).exe"
+    if ($dir.Name -notmatch '^\((TH\d\d)\)' -and $dir.Name -notmatch '^\[(TH\d\d)\]') { continue }
+    $tag = $Matches[1].ToUpper(); $exe = Join-Path $dir.FullName "$($tag.ToLower()).exe"
     if ($Games -and ($Games -notcontains $tag)) { continue }
     if (-not $Traits.ContainsKey($tag))                                    { $skipped += "$($dir.Name): not a supported game"; continue }
     if (-not (Test-Path -LiteralPath $exe))                                { $skipped += "$($dir.Name): no $($tag.ToLower()).exe"; continue }

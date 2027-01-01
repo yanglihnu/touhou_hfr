@@ -38,24 +38,40 @@ static void set_game_input(uint32_t v) { input_write(g_game->addr.game_input, v)
 typedef MMRESULT (WINAPI *JoyGetPosExFn)(UINT, LPJOYINFOEX);
 static JoyGetPosExFn orig_joyGetPosEx;
 static JOYINFOEX g_joy_cache; static MMRESULT g_joy_cache_res; static volatile int g_joy_cache_valid; static int g_joy_use_cache;
-static CRITICAL_SECTION g_joy_lock; static HANDLE g_joy_thread; static volatile int g_joy_stop;
+static CRITICAL_SECTION g_joy_lock; static int g_joy_lock_ready; static HANDLE g_joy_thread; static volatile int g_joy_stop;
+
+static void joy_stats_take(unsigned* polls, double* max_s) {
+    if (!g_joy_lock_ready) { *polls = g_stat_joy_polls; *max_s = g_stat_joy_max; g_stat_joy_polls = 0; g_stat_joy_max = 0; return; }
+    EnterCriticalSection(&g_joy_lock);
+    *polls = g_stat_joy_polls; *max_s = g_stat_joy_max;
+    g_stat_joy_polls = 0; g_stat_joy_max = 0;
+    LeaveCriticalSection(&g_joy_lock);
+}
 
 static DWORD WINAPI joy_thread_main(void* arg) {
     (void)arg;
     while (!g_joy_stop) {
         JOYINFOEX ji; memset(&ji, 0, sizeof ji); ji.dwSize = sizeof ji; ji.dwFlags = JOY_RETURNALL;
         double t = now_s(); MMRESULT r = orig_joyGetPosEx(0, &ji); t = now_s() - t;
-        EnterCriticalSection(&g_joy_lock); g_joy_cache = ji; g_joy_cache_res = r; g_joy_cache_valid = 1; g_stat_joy_polls++; if (t > g_stat_joy_max) g_stat_joy_max = t; LeaveCriticalSection(&g_joy_lock);
+        EnterCriticalSection(&g_joy_lock);
+        g_joy_cache = ji; g_joy_cache_res = r; g_joy_cache_valid = 1;
+        g_stat_joy_polls++;
+        if (t > g_stat_joy_max) g_stat_joy_max = t;
+        LeaveCriticalSection(&g_joy_lock);
         Sleep(r == JOYERR_NOERROR ? 2 : 250);   /* a controller: 500 Hz; none: look again every quarter second, off the game's thread */
     }
     return 0;
 }
 static MMRESULT WINAPI hook_joyGetPosEx(UINT id, LPJOYINFOEX ji) {
     if (!ji || id != 0) return orig_joyGetPosEx(id, ji);
-    if (!g_joy_thread) { InitializeCriticalSection(&g_joy_lock); g_joy_thread = CreateThread(NULL, 0, joy_thread_main, NULL, 0, NULL); }
+    if (!g_joy_lock_ready) { InitializeCriticalSection(&g_joy_lock); g_joy_lock_ready = 1; }
+    if (!g_joy_thread) g_joy_thread = CreateThread(NULL, 0, joy_thread_main, NULL, 0, NULL);
     if (!g_joy_thread || !g_joy_cache_valid) {   /* the first call, or no thread: the slow way, once */
         double t = now_s(); MMRESULT r = orig_joyGetPosEx(id, ji); t = now_s() - t;
-        if (t > g_stat_joy_max) g_stat_joy_max = t; g_stat_joy_polls++;
+        EnterCriticalSection(&g_joy_lock);
+        if (t > g_stat_joy_max) g_stat_joy_max = t;
+        g_stat_joy_polls++;
+        LeaveCriticalSection(&g_joy_lock);
         return r;
     }
     DWORD n = ji->dwSize < sizeof g_joy_cache ? ji->dwSize : (DWORD)sizeof g_joy_cache; DWORD size = ji->dwSize, flags = ji->dwFlags;
@@ -113,6 +129,7 @@ static void tickbuf_push(struct TickBuf* b, uint8_t v) {
 static void replay_stage_start(uint8_t* rm) {
     int stage = *(int*)(rm + g_game->layout.replay_stage); int playing = REPLAY_MODE(rm) == 1;
     schedule_reset_here();
+    reset_enemy_interp();
     g_stream_stage = (stage >= 0 && stage < HFR_STAGES) ? stage : -1;
     g_stream_tick = 0;
     if (g_stream_stage >= 0 && !playing) { g_rec[g_stream_stage].n = 0;g_rec[g_stream_stage].failed=0; g_speed_stages &= ~(1u << g_stream_stage); }

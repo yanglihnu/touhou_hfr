@@ -46,25 +46,64 @@ static int launched_by_steam(void) {
     return GetEnvironmentVariableA("SteamAppId",NULL,0)!=0 ||
            GetEnvironmentVariableA("SteamGameId",NULL,0)!=0;
 }
+/* Append a single Windows command-line argument using standard CreateProcess quoting rules. */
+static int append_quoted_arg(char* dst,size_t cap,int* used,const char* arg) {
+    int need_quote = !*arg || strpbrk(arg," \t\"")!=NULL;
+    if (*used+1>=(int)cap) return 0;
+    dst[(*used)++]=' ';
+    if (!need_quote) {
+        size_t len=strlen(arg);
+        if ((size_t)*used+len>=cap) return 0;
+        memcpy(dst+*used,arg,len); *used+=(int)len; dst[*used]=0;
+        return 1;
+    }
+    if (*used+1>=(int)cap) return 0;
+    dst[(*used)++]='"';
+    size_t slashes=0;
+    for (const char* p=arg; *p; ++p) {
+        if (*p=='\\') { ++slashes; continue; }
+        if (*p=='"') {
+            size_t add=slashes*2+2;
+            if ((size_t)*used+add>=cap) return 0;
+            memset(dst+*used,'\\',slashes*2+1); *used+=(int)(slashes*2+1);
+            dst[(*used)++]='"'; slashes=0;
+        } else {
+            size_t add=slashes+1;
+            if ((size_t)*used+add>=cap) return 0;
+            if (slashes) { memset(dst+*used,'\\',slashes); *used+=(int)slashes; slashes=0; }
+            dst[(*used)++]=*p;
+        }
+    }
+    size_t tail=slashes*2+1;
+    if ((size_t)*used+tail>=cap) return 0;
+    if (slashes) { memset(dst+*used,'\\',slashes*2); *used+=(int)(slashes*2); }
+    dst[(*used)++]='"'; dst[*used]=0;
+    return 1;
+}
 int main(int argc,char** argv) {
     if (argc==3 && !strcmp(argv[1],"--check")) return identify(argv[2])?0:2;
     char dir[MAX_PATH],exe[MAX_PATH],dll[MAX_PATH],command[4096];
     if (!GetModuleFileNameA(NULL,dir,sizeof dir) || strlen(dir)>MAX_PATH-32) return fail("Launcher path is too long.");
     char* slash=strrchr(dir,'\\');if (!slash) return 1;*slash=0;
     snprintf(dll,sizeof dll,"%s\\touhou_hfr64.dll",dir);
+    const struct FixedGame* matched=NULL;
     if (argc>1) {
         DWORD length=GetFullPathNameA(argv[1],sizeof exe,exe,NULL);
         if (!length || length>=sizeof exe) return fail("Cannot resolve the game path, or the path is too long.");
+        matched=fixed_identify_file(exe);
     } else {
         exe[0]=0;
         for (size_t i=0;i<FIXED_GAME_COUNT;++i) {
-            char candidate[MAX_PATH];snprintf(candidate,sizeof candidate,"%s\\%s",dir,fixed_games[i]->executable);
-            if (!identify(candidate)) continue;
+            char candidate[MAX_PATH];
+            int cw=snprintf(candidate,sizeof candidate,"%s\\%s",dir,fixed_games[i]->executable);
+            if (cw<0 || cw>=(int)sizeof candidate) continue;
+            if (fixed_identify_file(candidate)!=fixed_games[i]) continue;
             if (exe[0]) return fail("More than one x64 game is present. Pass an executable path.");
             strcpy(exe,candidate);
+            matched=fixed_games[i];
         }
     }
-    if (!identify(exe)) return fail("This executable is not the verified TH06 New Classic build. No game process was started.");
+    if (!matched) return fail("This executable is not the verified TH06 New Classic build. No game process was started.");
     HMODULE local=LoadLibraryExA(dll,NULL,DONT_RESOLVE_DLL_REFERENCES);
     if (!local) return fail("touhou_hfr64.dll is missing or invalid.");
     FARPROC entry=GetProcAddress(local,"hfr_start");
@@ -76,12 +115,12 @@ int main(int argc,char** argv) {
        through. Steam's `%command%` expands to the executable followed by whatever arguments
        the app is configured with, so this is what makes the launcher usable as a wrapper. */
     int used=snprintf(command,sizeof command,"\"%s\"",exe);
-    for (int i=2;i<argc && used>0 && used<(int)sizeof command;++i) {
-        int wrote=snprintf(command+used,sizeof command-used,
-                           strchr(argv[i],' ')?" \"%s\"":" %s",argv[i]);
-        if (wrote<0 || wrote>=(int)sizeof command-used) return fail("The game's command line is too long.");
-        used+=wrote;
+    if (used<0 || used>=(int)sizeof command) return fail("The game's command line is too long.");
+    for (int i=2;i<argc;++i) {
+        if (!append_quoted_arg(command,sizeof command,&used,argv[i]))
+            return fail("The game's command line is too long.");
     }
+    /* Pass NULL environment so any inherited TOUHOU_HFR_LANG from the caller stays intact. */
     STARTUPINFOA si={0};si.cb=sizeof si;PROCESS_INFORMATION pi={0};
     if (!CreateProcessA(exe,command,NULL,NULL,FALSE,CREATE_SUSPENDED,NULL,working,&si,&pi)) return fail("Cannot start the game.");
     const char* error=NULL;DWORD result=0;
@@ -93,7 +132,8 @@ int main(int argc,char** argv) {
        System DLLs share their ASLR mapping within this same-architecture session. */
     uintptr_t load=remote_kernel ? remote_kernel+load_rva : (uintptr_t)GetProcAddress(kernel,"LoadLibraryA");
     if (!remote || !WriteProcessMemory(pi.hProcess,remote,dll,strlen(dll)+1,NULL) ||
-        !remote_call(pi.hProcess,load,remote,&result)) error="Could not load the runtime; the suspended game was stopped.";
+        !remote_call(pi.hProcess,load,remote,&result) || !result)
+        error="Could not load the runtime; the suspended game was stopped.";
     uintptr_t loaded=error?0:remote_module(pi.dwProcessId,"touhou_hfr64.dll");
     fprintf(stdout,"Loader result=%08lx module=%p\n",result,(void*)loaded);fflush(stdout);
     if (!error && (!loaded || !remote_call(pi.hProcess,loaded+entry_rva,NULL,&result) || result!=1))

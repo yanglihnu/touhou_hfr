@@ -110,7 +110,9 @@ static int shaders_load_compiler(void) {
     const char* first = g_game ? g_game->d3dx : NULL;
     char name[32];
     D3DXCompileShaderFn fallback = NULL;
-    const char* fallback_name = NULL;
+    char fallback_name[32] = "";
+    HMODULE fallback_mod = NULL;
+    int fallback_owned = 0;
 
     /* Newest first, then the game's own, so a capable compiler is preferred but the one that
        is certainly present is still used if it is the only one that works. */
@@ -119,16 +121,23 @@ static int shaders_load_compiler(void) {
         if (i == 23) { if (!first) continue; dll = first; }
         else { snprintf(name, sizeof name, "d3dx9_%d.dll", i); dll = name; }
         HMODULE m = GetModuleHandleA(dll);
-        if (!m) m = LoadLibraryA(dll);
+        int owned = 0;
+        if (!m) { m = LoadLibraryA(dll); owned = (m != NULL); }
         if (!m) continue;
         D3DXCompileShaderFn fn = (D3DXCompileShaderFn)GetProcAddress(m, "D3DXCompileShader");
-        if (!fn) continue;
+        if (!fn) { if (owned) FreeLibrary(m); continue; }
         if (compiler_works(fn)) {
+            if (fallback_owned && fallback_mod && fallback_mod != m) FreeLibrary(fallback_mod);
             d3dx_compile = fn;
             LOG("shaders: compiling with %s", dll);
             return 1;
         }
-        if (!fallback) { fallback = fn; fallback_name = dll; }
+        if (!fallback) {
+            fallback = fn; snprintf(fallback_name, sizeof fallback_name, "%s", dll);
+            fallback_mod = m; fallback_owned = owned;
+        } else if (owned) {
+            FreeLibrary(m);
+        }
         LOG("shaders: %s has a compiler but it cannot build the bundled filters; looking further", dll);
     }
     if (fallback) {
@@ -153,7 +162,6 @@ static void shaders_pick_profile(IDirect3DDevice9* dev) {
 }
 
 static int filter_add_to(struct Filter* list, int* count, int max, int first, const char* name, int scale, const char* embedded, const char* path, int post) {
-    if (*count >= max) return 0;
     for (int i = first; i < *count; ++i)
         if (!_stricmp(list[i].name, name)) {          /* a file replaces a built-in */
             list[i].embedded = embedded;
@@ -161,6 +169,7 @@ static int filter_add_to(struct Filter* list, int* count, int max, int first, co
             if (scale >= 0) list[i].scale = scale;
             return 1;
         }
+    if (*count >= max) return 0;
     struct Filter* f = &list[(*count)++];
     memset(f, 0, sizeof *f);
     snprintf(f->name, sizeof f->name, "%s", name);
@@ -214,7 +223,7 @@ static void shaders_scan(void) {
     snprintf(g_filters[FILTER_SHARP].name, FILTER_NAME_MAX, "%s", "sharp-bilinear");
     for (size_t i = 0; i < sizeof embedded_shaders / sizeof *embedded_shaders; ++i)
         filter_add(embedded_shaders[i].name, embedded_shaders[i].scale, embedded_shaders[i].source, NULL, embedded_shaders[i].source);
-    char dir[MAX_PATH], pattern[MAX_PATH];
+    char dir[MAX_PATH], pattern[MAX_PATH + 32];
     GetModuleFileNameA(NULL, dir, MAX_PATH);
     char* p = strrchr(dir, '\\');
     if (p) *p = 0; else dir[0] = 0;
@@ -225,9 +234,10 @@ static void shaders_scan(void) {
     int added = 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        char full[MAX_PATH], name[FILTER_NAME_MAX];
-        snprintf(full, sizeof full, "%s\\shaders\\%s", dir, fd.cFileName);
-        snprintf(name, sizeof name, "%s", fd.cFileName);
+        char full[MAX_PATH * 2 + 16], name[FILTER_NAME_MAX];
+        int fn = snprintf(full, sizeof full, "%s\\shaders\\%s", dir, fd.cFileName);
+        if (fn < 0 || (size_t)fn >= MAX_PATH) continue;
+        snprintf(name, sizeof name, "%.*s", FILTER_NAME_MAX - 1, fd.cFileName);
         char* dot = strrchr(name, '.'); if (dot) *dot = 0;
         size_t len = 0; char* text = read_text_file(full, &len);
         if (!text) { LOG("shaders: cannot read %s", fd.cFileName); continue; }
@@ -329,6 +339,11 @@ static int filter_prepare(IDirect3DDevice9* dev, struct Filter* f) {
     f->text = f->embedded ? _strdup(f->embedded) : read_text_file(f->path, NULL);
     if (!f->text) { LOG("shaders: %s unreadable", f->name); return 0; }
     if (!parse_passes(f, f->text)) { free(f->text); f->text = NULL; return 0; }
+    if (f->post && (f->pass_count != 1 || f->pass[0].s.scale > 1 || f->pass[0].s.want_float)) {
+        LOG("shaders: %s is a post-process, which must be a single pass at the window's size", f->name);
+        free(f->text); f->text = NULL; f->pass_count = 0;
+        return 0;
+    }
 
     for (int i = 0; i < f->pass_count; ++i)
         if (!compile_pass(dev, f, i)) {
@@ -336,12 +351,6 @@ static int filter_prepare(IDirect3DDevice9* dev, struct Filter* f) {
             free(f->text); f->text = NULL; f->pass_count = 0;
             return 0;
         }
-    if (f->post && (f->pass_count != 1 || f->pass[0].s.scale > 1 || f->pass[0].s.want_float)) {
-        LOG("shaders: %s is a post-process, which must be a single pass at the window's size", f->name);
-        f->pass[0].ps->lpVtbl->Release(f->pass[0].ps); f->pass[0].ps = NULL;
-        free(f->text); f->text = NULL; f->pass_count = 0;
-        return 0;
-    }
     f->state = 1;
     if (f->pass_count > 1) LOG("shaders: %s ready (%d passes, %dx overall)", f->name, f->pass_count, f->scale);
     return 1;

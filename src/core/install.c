@@ -1,4 +1,4 @@
-static const struct GameProfile* const game_profiles[] = {&th08_profile,&th10_profile,&th11_profile,&th12_profile,&th13_profile,&th14_profile,&th15_profile,&th16_profile,&th18_profile,&th20_profile};
+static const struct GameProfile* const game_profiles[] = {&th07_profile,&th08_profile,&th10_profile,&th11_profile,&th12_profile,&th13_profile,&th14_profile,&th15_profile,&th16_profile,&th18_profile,&th20_profile};
 /* A profile is written for the preferred base. When the image is somewhere else, the runtime
    works from a copy with every address moved: the identity's signatures (addresses, and the
    dwords inside their bytes that the loader fixed up) and conflict sites, the profile's whole
@@ -11,34 +11,37 @@ static const struct GameProfile* relocate_profile(const struct GameProfile* src,
     if (!delta) return src;
     const struct GameIdentity* id=src->identity;
     struct GameSignature* sig=(struct GameSignature*)calloc(id->signature_count?id->signature_count:1,sizeof *sig);
-    struct ConflictSite* con=(struct ConflictSite*)calloc(id->conflict_count?id->conflict_count:1,sizeof *con);
+    struct ConflictSite* con=id->conflicts?(struct ConflictSite*)calloc(id->conflict_count?id->conflict_count:1,sizeof *con):NULL;
     struct SpeedSite* sp=(struct SpeedSite*)calloc(src->speed_site_count?src->speed_site_count:1,sizeof *sp);
     struct node_class* cl=(struct node_class*)calloc(src->class_count?src->class_count:1,sizeof *cl);
-    uintptr_t* rs=(uintptr_t*)calloc(src->sprite_round_count?src->sprite_round_count:1,sizeof *rs);
-    if (!sig||!con||!sp||!cl||!rs) return NULL;
+    uintptr_t* rs=src->sprite_round_sites?(uintptr_t*)calloc(src->sprite_round_count?src->sprite_round_count:1,sizeof *rs):NULL;
+    if (!sig||(id->conflicts&&!con)||!sp||!cl||(src->sprite_round_sites&&!rs)) goto fail;
     for (size_t i=0;i<id->signature_count;++i) {
         sig[i]=id->signatures[i];
-        if (reloc_adjust(image,size,sig[i].addr,sig[i].size,sig[i].bytes,delta)<0) return NULL;
+        if (reloc_adjust(image,size,sig[i].addr,sig[i].size,sig[i].bytes,delta)<0) goto fail;
         sig[i].addr+=delta;
     }
     for (size_t i=0;i<id->conflict_count;++i) {
         con[i]=id->conflicts[i];
-        if (reloc_adjust(image,size,con[i].addr,con[i].size,con[i].bytes,delta)<0) return NULL;
+        if (reloc_adjust(image,size,con[i].addr,con[i].size,con[i].bytes,delta)<0) goto fail;
         con[i].addr+=delta;
     }
-    ident=*id; ident.signatures=sig; ident.conflicts=id->conflicts?con:NULL;
+    ident=*id; ident.signatures=sig; ident.conflicts=con;
     prof=*src; prof.identity=&ident;
     uintptr_t* a=(uintptr_t*)&prof.addr;
     for (size_t i=0;i<sizeof prof.addr/sizeof *a;++i) if (a[i]) a[i]+=delta;
     for (size_t i=0;i<src->speed_site_count;++i) { sp[i]=src->speed_sites[i]; sp[i].addr+=delta; }
     for (size_t i=0;i<src->class_count;++i) { cl[i]=src->classes[i]; cl[i].func+=delta; }
     for (size_t i=0;i<src->sprite_round_count;++i) rs[i]=src->sprite_round_sites[i]+delta;
-    prof.speed_sites=sp; prof.classes=cl; prof.sprite_round_sites=src->sprite_round_sites?rs:NULL;
+    prof.speed_sites=sp; prof.classes=cl; prof.sprite_round_sites=rs;
     if (prof.draw.dispatch) prof.draw.dispatch+=delta;
     if (prof.draw.flush_fn) prof.draw.flush_fn+=delta;
     if (prof.draw.flush_this) prof.draw.flush_this+=delta;
     if (prof.draw.vm_draw) prof.draw.vm_draw+=delta;
     return &prof;
+fail:
+    free(sig); free(con); free(sp); free(cl); free(rs);
+    return NULL;
 }
 static int select_game(const uint8_t* image, size_t size) {
     const struct GameIdentity* id=identify_image(image,size);
@@ -63,16 +66,23 @@ static LONG CALLBACK hfr_exception_report(EXCEPTION_POINTERS* ep) {
     enum { REPORT_SLOTS = 12 };
     static void* seen[REPORT_SLOTS];
     static int seen_n;
+    static LONG report_lock;
     DWORD code = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0;
     int fatal = code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
                 code == EXCEPTION_PRIV_INSTRUCTION || code == EXCEPTION_INT_DIVIDE_BY_ZERO ||
                 code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_IN_PAGE_ERROR;
     if (fatal) {
-        void* at = ep->ExceptionRecord->ExceptionAddress;
-        for (int i = 0; i < seen_n; ++i) if (seen[i] == at) return EXCEPTION_CONTINUE_SEARCH;
-        if (seen_n >= REPORT_SLOTS) return EXCEPTION_CONTINUE_SEARCH;
-        seen[seen_n++] = at;
         void* addr = ep->ExceptionRecord->ExceptionAddress;
+        if (InterlockedCompareExchange(&report_lock, 1, 0) != 0) return EXCEPTION_CONTINUE_SEARCH;
+        int already = seen_n >= REPORT_SLOTS;
+        for (int i = 0; !already && i < seen_n; ++i) if (seen[i] == addr) already = 1;
+        if (!already) seen[seen_n++] = addr;
+        InterlockedExchange(&report_lock, 0);
+        if (already) return EXCEPTION_CONTINUE_SEARCH;
+        if (code == EXCEPTION_STACK_OVERFLOW) {
+            LOG("EXCEPTION %08lx (stack overflow) at %p", (unsigned long)code, addr);
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         char name[MAX_PATH] = "?";
         HMODULE mod = NULL;
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -87,16 +97,19 @@ static LONG CALLBACK hfr_exception_report(EXCEPTION_POINTERS* ep) {
         if (c) {
             LOG("  eax=%08lx ebx=%08lx ecx=%08lx edx=%08lx esi=%08lx edi=%08lx ebp=%08lx esp=%08lx",
                 c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
-            char line[512]; int n = 0;
+            char line[512]; line[0] = 0; int n = 0;
             const uintptr_t* sp = (const uintptr_t*)(c->Esp & ~3u);
-            for (int i = 0; i < 512 && n < 400; ++i) {
+            for (int i = 0; i < 512 && n < (int)sizeof line - 24; ++i) {
                 uintptr_t v;
                 if (!mem_readable(sp + i, 4)) break;
                 v = sp[i];
                 int in_game = v >= g_image_base + 0x1000 && v < g_image_base + (g_game ? g_game->identity->image_size : 0x100000);
                 int in_stub = g_stub_mem && v >= (uintptr_t)g_stub_mem && v < (uintptr_t)g_stub_mem + g_stub_used;
-                if (in_game || in_stub)
-                    n += snprintf(line + n, sizeof line - n, " [%x]=%08lx%s", i * 4, (unsigned long)v, in_stub ? "s" : "");
+                if (in_game || in_stub) {
+                    int w = snprintf(line + n, sizeof line - (size_t)n, " [%x]=%08lx%s", i * 4, (unsigned long)v, in_stub ? "s" : "");
+                    if (w < 0 || w >= (int)sizeof line - n) break;
+                    n += w;
+                }
             }
             LOG("  stack slots into code:%s", line);
         }
@@ -162,6 +175,8 @@ static int install(void) {
     if (conflict_found(0)) return 0;   /* another patch already owns the frame loop */
     g_p=stub_begin();
     if (!g_stub_mem) { LOG("Cannot allocate hook stubs; no hooks applied");return 0; }
+    size_t stub_mark = g_stub_used;
+    size_t hooked_mark = g_hooked_count;
     patch_begin();
     /* A profile need not describe the simulation at all. Everything about the picture -- the
        scaling modes, the filters, the resizable window, the menu -- is the same code for every
@@ -230,11 +245,13 @@ static int install(void) {
                looks smooth in the menus and the HUD and stays at 60 Hz in play, and the
                difference between that and "high frame rate" is a question this line answers
                before it is asked. */
-            char names[256]; int n = 0, subs = 0;
+            char names[256]; names[0] = 0; int n = 0, subs = 0;
             for (size_t i = 0; i < g_class_count; ++i) if (g_classes[i].mode == MODE_SUB) {
                 ++subs;
-                if (n < (int)sizeof names - 1)
-                    n += snprintf(names + n, sizeof names - (size_t)n, "%s%s", n ? ", " : "", g_classes[i].name);
+                if (n < (int)sizeof names - 1) {
+                    int w = snprintf(names + n, sizeof names - (size_t)n, "%s%s", n ? ", " : "", g_classes[i].name);
+                    if (w > 0) n += (w < (int)sizeof names - n) ? w : (int)sizeof names - 1 - n;
+                }
             }
             LOG("sub-stepping: %d of %u identified systems step with the display (%s).",
                 subs, (unsigned)g_class_count, subs ? names : "none");
@@ -282,8 +299,9 @@ static int install(void) {
            to read a file's header for the menu list and must not be hooked at all. */
         for (int i=0;i<2;++i) if (g_game->addr.replay_load_calls[i]) site_call(g_game->addr.replay_load_calls[i],hfr_replay_load);
         if (g_game->addr.latency_cmp) {
-            uint8_t latency[7]; memcpy(latency,site_expected(g_game->addr.latency_cmp,7),7);latency[6]=0x7f;
-            patch_bytes(g_game->addr.latency_cmp,latency,7,site_expected(g_game->addr.latency_cmp,7));
+            const uint8_t* exp = site_expected(g_game->addr.latency_cmp, 7);
+            if (!exp) { g_patch_failed = 1; }
+            else { uint8_t latency[7]; memcpy(latency, exp, 7); latency[6] = 0x7f; patch_bytes(g_game->addr.latency_cmp, latency, 7, exp); }
         }
         if (!g_game->runner_wrap) {
             runner_tail_select();   /* where the replacement runner ends (update_runner.c) */
@@ -306,7 +324,7 @@ static int install(void) {
     if (!(g_game->d3d8
           ? hook_import("d3d8.dll","Direct3DCreate8",hook_Direct3DCreate8,(void**)&orig_Direct3DCreate8)
           : hook_import("d3d9.dll","Direct3DCreate9",hook_Direct3DCreate9,(void**)&orig_Direct3DCreate9))) {
-        LOG("Required Direct3D import is unavailable; no hooks applied");return 0;
+        LOG("Required Direct3D import is unavailable; no hooks applied"); goto fail;
     }
     if (cfg.d3d9ex && !g_game->d3d8) {   /* a D3D8 game has no D3DX9 imports: its statically linked D3DX8 reaches the device hooks */
         int a=hook_import(g_game->d3dx,"D3DXCreateTexture",hook_D3DXCreateTexture,(void**)&orig_D3DXCreateTexture);
@@ -336,11 +354,19 @@ static int install(void) {
     if (hook_import("user32.dll","ShowCursor",hook_ShowCursor,(void**)&orig_ShowCursor) && hook_import("user32.dll","SetCursor",hook_SetCursor,(void**)&orig_SetCursor)) g_cursor_hooked = 1;
     else LOG("window: the game's cursor calls are not in its import table; the pointer stays as the game leaves it");
     FlushInstructionCache(GetCurrentProcess(),g_stub_mem,g_stub_used);
-    if (!patch_commit()) { LOG("Patch transaction failed; no code/import hooks applied");return 0; }
+    if (!patch_commit()) { LOG("Patch transaction failed; no code/import hooks applied"); goto fail; }
     AddVectoredExceptionHandler(1, hfr_exception_report);
     QueryPerformanceFrequency(&g_qpf);timeBeginPeriod(1);
     recompute_rate(cfg.fps>0?cfg.fps:detect_refresh(NULL));
     LOG("Installed %s: %u verified signatures, %u code/import patches",g_game->identity->name,
         (unsigned)g_game->identity->signature_count,(unsigned)g_patch_count);
     return 1;
+fail:
+    g_stub_used = stub_mark;
+    g_hooked_count = hooked_mark;
+    g_dim_available = 0;
+    g_frame_hook_installed = 0;
+    g_cursor_hooked = 0;
+    g_patch_count = 0;
+    return 0;
 }

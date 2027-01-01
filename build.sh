@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 mkdir -p build/obj
 CC=${CC:-i686-w64-mingw32-gcc}
 CXX=${CXX:-i686-w64-mingw32-g++}
-CFLAGS="-std=gnu11 -O2 -msse2 -mfpmath=sse -Wall -Wextra -Wno-unused-function -Wno-unused-parameter"
-CXXFLAGS="-std=gnu++17 -O2 -msse2 -mfpmath=sse -fno-exceptions -fno-rtti -Wall -Wno-unused-parameter"
+CFLAGS="-std=gnu11 -O2 -msse2 -mfpmath=sse -mstackrealign -Wall -Wextra -Wno-unused-function -Wno-unused-parameter"
+CXXFLAGS="-std=gnu++17 -O2 -msse2 -mfpmath=sse -mstackrealign -fno-exceptions -fno-rtti -Wall -Wno-unused-parameter"
 IMGUI=third_party/imgui
 
 $CC $CFLAGS -c src/hfr.c -o build/obj/hfr.o
@@ -25,7 +25,8 @@ done
 
 $CXX -shared -static -static-libgcc -static-libstdc++ -o build/touhou_hfr.dll build/obj/*.o \
      -ld3d9 -lwinmm -lgdi32 -ldwmapi -lpsapi -Wl,--kill-at
-$CC $CFLAGS -O2 -s -mwindows -static-libgcc -o build/touhou_hfr.exe src/launcher.c -lbcrypt
+$CC $CFLAGS -O2 -s -mwindows -static-libgcc -o build/touhou_hfr.exe src/launcher.c -lbcrypt -lversion
+$CC $CFLAGS -O2 -s -mwindows -static-libgcc -DHFR_CHINESE_LAUNCHER=1 -o build/touhou_hfr_cn.exe src/launcher.c -lbcrypt -lversion
 cp build/touhou_hfr.dll build/dinput8.dll
 cp touhou_hfr.ini build/touhou_hfr.ini
 mkdir -p build/shaders && cp shaders/*.hlsl shaders/README.md build/shaders/

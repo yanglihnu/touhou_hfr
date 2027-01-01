@@ -116,11 +116,6 @@
   "bytes": "e8 db 10 00 00"
  },
  {
-  "address": "0x45101a",
-  "bytes": "6a 0e e8 ff 33 fc ff",
-  "description": "the shot cycle's rewind"
- },
- {
   "address": "0x41686a",
   "bytes": "83 be d4 04 00 00 00",
   "description": "debug: the promotion gate"
@@ -155,7 +150,7 @@
  },
  {
   "address": "0x44e16f",
-  "bytes": "8b 87 90 06 00 00 3b 87 8c 06 00 00 74 28"
+  "bytes": "8b 87 90 06 00 00"
  },
  {
   "address": "0x44d924",
@@ -166,16 +161,36 @@
   "bytes": "83 f8 1e 0f 8c 93 01 00 00"
  },
  {
-  "address": "0x451450",
-  "bytes": "3b 86 8c 06 00 00 75 0b"
+  "address": "0x44dff6",
+  "bytes": "b8 00 01 00 00"
+ },
+ {
+  "address": "0x44e012",
+  "bytes": "e8 b9 5c fb ff 8d 4b b4 e8 d1 5d fb ff"
  },
  {
   "address": "0x44e08d",
-  "bytes": "8b 43 fc 89 43 f8 8b 43 04 85 c0 74 2c"
+  "bytes": "8b 43 fc 89 43 f8 8b 43 04"
  },
  {
-  "address": "0x45131b",
-  "bytes": "8b 4e 24 8b 46 1c 89 46 18 85 c9 74 29"
+  "address": "0x44e8d5",
+  "bytes": "8b 8f 98 06 00 00"
+ },
+ {
+  "address": "0x44e99f",
+  "bytes": "8b 8f c0 06 00 00"
+ },
+ {
+  "address": "0x44ea46",
+  "bytes": "e8 65 25 00 00"
+ },
+ {
+  "address": "0x44ebd5",
+  "bytes": "e8 a6 27 00 00"
+ },
+ {
+  "address": "0x451450",
+  "bytes": "3b 86 8c 06 00 00 75 0b"
  },
  {
   "address": "0x451463",
@@ -198,16 +213,136 @@
   "bytes": "8b 87 00 0c 00 00 85 c0 7e 21 48 89 87 00 0c 00 00 85 c0 0f 8f 4c 07 00 00"
  },
  {
+  "address": "0x43a590",
+  "bytes": "83 c0 02 33 c1 83 e0 06 33 c1 89 46 0c"
+ },
+ {
   "address": "0x43a603",
   "bytes": "8b 4e 24 8b 46 1c 89 46 18 85 c9 74 25"
  },
  {
-  "address": "0x44e01f",
-  "bytes": "f3 0f 10 43 a0 f3 0f 58 43 9c"
+  "address": "0x43bf4d",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 f4 01 00 00"
  },
  {
-  "address": "0x44e040",
-  "bytes": "f3 0f 10 43 a8 f3 0f 58 43 a4"
+  "address": "0x43bf5f",
+  "bytes": "8b 86 b4 05 00 00 85 c0"
+ },
+ {
+  "address": "0x43c167",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 a8 05 00 00"
+ },
+ {
+  "address": "0x43e07d",
+  "bytes": "8b 86 b4 05 00 00 85 c0"
+ },
+ {
+  "address": "0x440a52",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 f4 01 00 00"
+ },
+ {
+  "address": "0x440a64",
+  "bytes": "8b 86 b4 05 00 00 85 c0"
+ },
+ {
+  "address": "0x440ce6",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 a8 05 00 00"
+ },
+ {
+  "address": "0x43c389",
+  "bytes": "8b 46 30 99 b9 03 00 00 00"
+ },
+ {
+  "address": "0x43e3eb",
+  "bytes": "8b 46 30 99 b9 03 00 00 00"
+ },
+ {
+  "address": "0x440efa",
+  "bytes": "8b 46 30 99 b9 03 00 00 00"
+ },
+ {
+  "address": "0x409cc4",
+  "bytes": "83 f9 07 75 50"
+ },
+ {
+  "address": "0x4115d7",
+  "bytes": "f3 0f 2c c0 f3 0f 11 41 08"
+ },
+ {
+  "address": "0x414205",
+  "bytes": "83 f9 07 75 14"
+ },
+ {
+  "address": "0x4169ca",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 b0 10 00 00"
+ },
+ {
+  "address": "0x416a68",
+  "bytes": "f3 0f 2c c0 f3 0f 11 86 f0 12 00 00"
+ },
+ {
+  "address": "0x416b67",
+  "bytes": "f3 0f 10 05 58 8f 4d 00"
+ },
+ {
+  "address": "0x416e8d",
+  "bytes": "f3 0f 10 05 58 8f 4d 00"
+ },
+ {
+  "address": "0x41a579",
+  "bytes": "f3 0f 7e 86 c0 0b 00 00"
+ },
+ {
+  "address": "0x41a617",
+  "bytes": "f3 0f 10 9e cc 0b 00 00"
+ },
+ {
+  "address": "0x41a890",
+  "bytes": "f3 0f 2c c0 f3 0f 11 87 60 12 00 00"
+ },
+ {
+  "address": "0x43892f",
+  "bytes": "f3 0f 58 05 68 19 4c 00"
+ },
+ {
+  "address": "0x438a93",
+  "bytes": "f3 0f 58 05 68 19 4c 00"
+ },
+ {
+  "address": "0x449097",
+  "bytes": "f3 0f 11 05 58 8f 4d 00"
+ },
+ {
+  "address": "0x44a165",
+  "bytes": "f3 0f 11 05 58 8f 4d 00"
+ },
+ {
+  "address": "0x44af39",
+  "bytes": "f3 0f 11 05 58 8f 4d 00"
+ },
+ {
+  "address": "0x44b0e5",
+  "bytes": "f3 0f 11 05 58 8f 4d 00"
+ },
+ {
+  "address": "0x44dfd1",
+  "bytes": "c7 87 dc d6 00 00 00 00 80 3f"
+ },
+ {
+  "address": "0x4757ba",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x4757c8",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x4757d6",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x4757e4",
+  "bytes": "d9 fc"
  },
  {
   "address": "0x451618",
@@ -216,30 +351,6 @@
  {
   "address": "0x451671",
   "bytes": "8b 4e 10 01 4e 14"
- },
- {
-  "address": "0x449a29",
-  "bytes": "e8 62 ba 00 00"
- },
- {
-  "address": "0x44aa5c",
-  "bytes": "e8 2f aa 00 00"
- },
- {
-  "address": "0x44b973",
-  "bytes": "e8 18 9b 00 00"
- },
- {
-  "address": "0x4617b8",
-  "bytes": "e8 d3 3c ff ff"
- },
- {
-  "address": "0x4549bc",
-  "bytes": "e8 5f 12 00 00"
- },
- {
-  "address": "0x454b40",
-  "bytes": "e8 db 10 00 00"
  },
  {
   "address": "0x454fd3",

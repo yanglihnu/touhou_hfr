@@ -17,8 +17,38 @@
   "bytes": "b8 01 00 00 00 01 83 d8 35 00 00"
  },
  {
+  "address": "0x40599d",
+  "bytes": "83 f8 07 75 58",
+  "description": "Interp3::step modes 7 / 0x11 (D2C)"
+ },
+ {
+  "address": "0x409c8e",
+  "bytes": "b8 01 00 00 00",
+  "description": "bullet state 2->1 spawn promotion (D6)"
+ },
+ {
+  "address": "0x409dcf",
+  "bytes": "8b 45 04 85 c0 74 04 48 89 45 04",
+  "description": "bullet EX invuln dec (D7)"
+ },
+ {
   "address": "0x409fdb",
   "bytes": "8b 45 04 85 c0"
+ },
+ {
+  "address": "0x40c070",
+  "bytes": "e8 ab 89 05 00",
+  "description": "bullet ex_wrap_x constant -1 (D1)"
+ },
+ {
+  "address": "0x40c10e",
+  "bytes": "e8 0d 89 05 00",
+  "description": "bullet ex_wrap_y constant -1 (D1)"
+ },
+ {
+  "address": "0x40c328",
+  "bytes": "d9 86 c8 04 00 00",
+  "description": "bullet ex_moveto vel /= g_factor (D2B)"
  },
  {
   "address": "0x410814",
@@ -57,6 +87,16 @@
   "bytes": "d8 87 bc 09 00 00"
  },
  {
+  "address": "0x42828c",
+  "bytes": "fe c0 88 46 7c",
+  "description": "LaserManager deferred-deletion counter (D11)"
+ },
+ {
+  "address": "0x42978f",
+  "bytes": "e8 4c 9a 06 00",
+  "description": "LaserLine countdown ftol (D5)"
+ },
+ {
   "address": "0x42979a",
   "bytes": "8b 87 4c 04 00 00"
  },
@@ -73,8 +113,18 @@
   "bytes": "8b 47 18 99 b9 03 00 00 00"
  },
  {
+  "address": "0x42c901",
+  "bytes": "e8 da 68 06 00",
+  "description": "LaserCurve countdown ftol 1 (D5)"
+ },
+ {
   "address": "0x42c90c",
   "bytes": "8b 86 4c 04 00 00"
+ },
+ {
+  "address": "0x42caef",
+  "bytes": "e8 ec 66 06 00",
+  "description": "LaserCurve countdown ftol 2 (D5)"
  },
  {
   "address": "0x42cbf7",
@@ -137,6 +187,21 @@
   "bytes": "ff 87 18 c4 00 00"
  },
  {
+  "address": "0x43694b",
+  "bytes": "8b 46 7c 3b c5",
+  "description": "option callback gate (S8)"
+ },
+ {
+  "address": "0x436965",
+  "bytes": "8b 97 fc c3 00 00",
+  "description": "option exponential chase gate (S8)"
+ },
+ {
+  "address": "0x436bbe",
+  "bytes": "ff 24 85 e8 75 43 00",
+  "description": "player state dispatch"
+ },
+ {
   "address": "0x436dd9",
   "bytes": "83 bf 34 0a 00 00 03"
  },
@@ -145,28 +210,60 @@
   "bytes": "d9 1d d0 2e 4b 00"
  },
  {
+  "address": "0x436f90",
+  "bytes": "d9 e8 8d b7 88 89 00 00 d9 9f 5c 82 00 00",
+  "description": "speed_mod reset (S12)"
+ },
+ {
   "address": "0x436fe2",
   "bytes": "d9 46 18 51 d8 46 14"
+ },
+ {
+  "address": "0x436fec",
+  "bytes": "d9 46 0c d8 46 10",
+  "description": "player damage-source angular velocity"
  },
  {
   "address": "0x437016",
   "bytes": "d9 46 e0 8b 44 24 10 d8 00 d9 18 d9 46 e8 d8 46 e4 d9 5e e4"
  },
  {
+  "address": "0x43702a",
+  "bytes": "8b 56 2c 8b 4e 34 89 56 28",
+  "description": "dmgvol countdown timer (S4)"
+ },
+ {
+  "address": "0x43710e",
+  "bytes": "8b 87 34 0a 00 00",
+  "description": "invuln blink timer read (C9)"
+ },
+ {
+  "address": "0x43740b",
+  "bytes": "8b 8f 3c 0a 00 00",
+  "description": "player state timer's speed pointer"
+ },
+ {
   "address": "0x4374fc",
   "bytes": "8b 87 34 0a 00 00"
  },
  {
-  "address": "0x439ac2",
-  "bytes": "e8 59 af 02 00"
+  "address": "0x43755a",
+  "bytes": "e8 e1 24 00 00",
+  "description": "fire_bullets call site (S5)"
  },
  {
   "address": "0x439b72",
   "bytes": "d9 47 18 51 d8 47 14"
  },
  {
-  "address": "0x439ef2",
-  "bytes": "3b 86 30 0a 00 00"
+  "address": "0x439b7c",
+  "bytes": "d9 47 0c d8 47 10",
+  "description": "player shot angular velocity"
+ },
+ {
+  "address": "0x439d72",
+  "bytes": "e8 09 ad 02 00",
+  "description": "shot timer Timer::tick call (S2)"
  },
  {
   "address": "0x43adbd",
@@ -217,6 +314,22 @@
   "bytes": "d9 1d d0 2e 4b 00"
  },
  {
+  "address": "0x459efa",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x459f08",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x459f16",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x459f24",
+  "bytes": "d9 fc"
+ },
+ {
   "address": "0x45dcd0",
   "bytes": "83 ec 18 d9 05 c8 3d 4a 00"
  },
@@ -235,6 +348,11 @@
  {
   "address": "0x462ec0",
   "bytes": "81 ec 04 01 00 00"
+ },
+ {
+  "address": "0x464a75",
+  "bytes": "e8 66 e7 02 00",
+  "description": "Timer::add scaled-path ftol (D5)"
  },
  {
   "address": "0x464dbc",
@@ -288,5 +406,10 @@
   "address": "0x45c900",
   "bytes": "55 8b ec 83 e4 f8",
   "description": "sprite VM draw, wrapped for dimming"
+ },
+ {
+  "address": "0x42f05a",
+  "bytes": "f7 05 c4 48 4d 00 00 00 80 00 74 1c",
+  "description": "native F10 size-cycle guard (W1)"
  }
 ]

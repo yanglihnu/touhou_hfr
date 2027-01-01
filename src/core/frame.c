@@ -46,24 +46,39 @@ static int __stdcall hfr_frame(void* ctx);
    the callee pops nothing, which is what fastcall with one argument compiles to. */
 static int __attribute__((fastcall)) hfr_frame_ecx(void* ctx) { return hfr_frame(ctx); }
 static int __stdcall hfr_frame(void* ctx) {
-    double now = now_s();
+    double t_entry = now_s();
+    /* Time spent outside the game's frame function (before our limiter wait / housekeeping). */
+    if (g_frame_out_at > 0) {
+        double outside = t_entry - g_frame_out_at;
+        if (outside > g_gap_outside_max) g_gap_outside_max = outside;
+        if (outside > 0.008) g_gap_outside_long++;
+    }
     if (hfr_housekeeping()) { Sleep(1); return 0; }
     replay_check();
-    if (g_t0 == 0) { g_t0 = now; g_ticks_run = 0; }
+    double now = now_s();
+    if (g_t0 == 0) {
+        /* Re-anchor the tick schedule without breaking limiter_stats' running deltas. */
+        g_stat_ticks_run_last -= g_ticks_run;
+        g_stat_ticks_run_prev -= g_ticks_run;
+        g_t0 = now;
+        g_ticks_run = 0;
+    }
     /* how many ticks we should have run by now (long-term schedule) minus how many we did;
        at a game speed other than 100% the schedule's clock runs that much faster or slower */
     const double tick_rate = (double)g_logic_rate * (double)g_speed_pct / 100.0;
     double expected = (now - g_t0) * tick_rate;
     long long deficit = (long long)floor(expected) - g_ticks_run;
-    /* stall / clock jump: re-anchor instead of catching up. It is also the ceiling on fast
-       forward: a machine that cannot run the ticks asked for falls behind by more than this
-       and is re-anchored, so it runs as fast as it can rather than ever further behind. */
-    const long long slack = 60 * (g_speed_pct > 100 ? g_speed_pct / 100 : 1);
+    /* stall / clock jump: re-anchor instead of catching up (1 second of ticks at the active rate).
+       It is also the ceiling on fast forward: a machine that cannot run the ticks asked for
+       falls behind by more than this and is re-anchored, so it runs as fast as it can rather
+       than ever further behind. */
+    const long long slack = (long long)(tick_rate > 60.0 ? tick_rate : 60.0);
     if (deficit > slack || deficit < -slack) {
         g_t0 = now - (double)g_ticks_run / tick_rate; deficit = 0;
     }
     if (!(cfg.vsync && g_vsync_effective)) {
         /* Pace presentation independently: stock replays still present at HFR. */
+        double period = 1.0 / (double)g_refresh;
         if (g_next == 0 || fabs(now - g_next) > 0.25) g_next = now;
         double due = g_next;
         while (now < due) {
@@ -73,7 +88,11 @@ static int __stdcall hfr_frame(void* ctx) {
         }
         expected = (now - g_t0) * tick_rate;
         deficit = (long long)floor(expected) - g_ticks_run;
-        g_next = due + 1.0 / (double)g_refresh;
+        if (deficit > slack || deficit < -slack) {
+            g_t0 = now - (double)g_ticks_run / tick_rate; deficit = 0;
+        }
+        /* Re-anchor on a hitch rather than emitting an unpaced burst of catch-up presents. */
+        g_next = (now > due + period) ? (now + period) : (due + period);
     }
     limiter_stats(now);
     int n = ticks_for_slot();
@@ -84,13 +103,11 @@ static int __stdcall hfr_frame(void* ctx) {
     if (deficit > 6) { n += 1; g_stat_catchup++; }         /* presentation is slower than the display rate: catch up (6 = hysteresis for the DWM present queue) */
     else if (deficit < -6 && n > 0) { n -= 1; g_stat_skipped++; } /* presentation is faster: hold a tick back */
     if (!catchup_available() && n > 1) n = 1;
+    g_skip_update = 0;
     for (int i = 0; i + 1 < n; i++) { advance_tick(); int r = update_only_tick(); if (r) return r; }
     if (n >= 1) { advance_tick(); g_skip_update = 0; } else g_skip_update = 1;
     g_ticks_run += n;
     if (n && g_speed_pct != 100 && !g_replay_playing && g_stream_stage >= 0 && g_stream_stage < HFR_STAGES) g_speed_stages |= 1u << g_stream_stage;
-    /* Where a frame's time goes: inside the game's frame function (its draw and the present,
-       vsync included) or outside it (its loop, its own waits). The stats line reports both. */
-    if (g_frame_out_at > 0) { double outside = now - g_frame_out_at; if (outside > g_gap_outside_max) g_gap_outside_max = outside; if (outside > 0.008) g_gap_outside_long++; }
     double t_in = now_s(); g_t_first_draw = g_t_present_in = g_t_present_out = 0;
     int r = frame_call_original(ctx);
     g_frame_out_at = now_s();

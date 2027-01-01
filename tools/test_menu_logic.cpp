@@ -48,6 +48,7 @@ void        hfr_ui_report(const char* fmt, ...) {
     va_list ap; va_start(ap, fmt); printf("REPORT: "); vprintf(fmt, ap); printf("\n"); va_end(ap); g_failed = 1;
 }
 void        hfr_menu_draw_sections_for_test(void);
+int         hfr_menu_verify_zh_glyphs_for_test(int* out_total, int* out_missing);
 void        hfr_menu_key_down(int) {}
 /* No device is created, so the renderer adapter is never reached; these satisfy the linker. */
 }
@@ -100,9 +101,14 @@ int main(void) {
     frame();   /* a first frame so styles and windows exist before anything is asserted */
 
     run(1, "with a video backend");
+    /* TH07/TH08 are fixed-logic (D3D8->D3D9 bridge) WITH a full video scaler: presentation
+       controls must still appear when UI_FIXED_LOGIC=1 and UI_VIDEO_AVAILABLE=1. */
+    g_value[UI_FIXED_LOGIC] = 1;
+    run(1, "fixed-logic with video backend (TH07/TH08)");
     /* The regression: an experimental backend with no scaler still fades, and the menu has
        to say so. A blanket "video is unavailable" early-out hid every dimming control. */
     run(0, "without a video backend");
+    g_value[UI_FIXED_LOGIC] = 0;
 
     /* A game with no dimming rules must still draw the sliders, disabled, rather than
        nothing at all -- the menu says why a control cannot be used, it does not hide it. */
@@ -112,18 +118,41 @@ int main(void) {
     for (auto& d : DIMS)
         if (!g_read[d.id]) { char m[128]; snprintf(m,sizeof m,"with no dimming rules: the %s control vanished",d.name); fail(m); }
 
-    /* The game speed is offered whatever the backend and whether or not the simulation is
-       described: it only changes how often ticks run. */
+    /* The game speed and UI language controls are offered whatever the backend and whether or
+       not the simulation is described. */
     for (int video = 0; video < 2; ++video) {
         memset(g_read, 0, sizeof g_read);
         g_value[UI_VIDEO_AVAILABLE] = video; g_value[UI_GAME_SPEED] = 100;
         frame();
         if (!g_read[UI_GAME_SPEED]) fail(video ? "the game speed control is missing" : "the game speed control is missing without a video backend");
         if (!g_read[UI_SPEED_KEYS]) fail("the switch for the game speed keys is missing");
+        if (!g_read[UI_LANGUAGE]) fail(video ? "the language control is missing" : "the language control is missing without a video backend");
+    }
+
+    /* Simplified Chinese mode: switching UI_LANGUAGE / UI_EFFECTIVE_ZH renders every section
+       in Chinese (both with and without a video backend), and all Chinese glyphs load cleanly. */
+    {
+        int total_glyphs = 0, missing_glyphs = -1;
+        if (!hfr_menu_verify_zh_glyphs_for_test(&total_glyphs, &missing_glyphs)) {
+            char m[128];
+            snprintf(m, sizeof m, "CJK font glyph verification failed (total=%d missing=%d)", total_glyphs, missing_glyphs);
+            fail(m);
+        }
+        g_value[UI_LANGUAGE] = 2;
+        g_value[UI_EFFECTIVE_ZH] = 1;
+        run(1, "zh-CN with a video backend");
+        g_value[UI_FIXED_LOGIC] = 1;
+        run(1, "zh-CN fixed-logic with video backend");
+        run(0, "zh-CN without a video backend");
+        g_value[UI_FIXED_LOGIC] = 0;
+        /* Live switch back to English must continue offering every control cleanly. */
+        g_value[UI_LANGUAGE] = 1;
+        g_value[UI_EFFECTIVE_ZH] = 0;
+        run(1, "live switch back to English");
     }
 
     ImGui::DestroyContext();
     printf(g_failed ? "FAIL: menu contents\n"
-                    : "PASS: menu sections offer dimming with and without a video backend, scaler only with one, and the game speed\n");
+                    : "PASS: menu sections offer dimming with and without a video backend, scaler only with one, game speed, and EN/zh-CN localization\n");
     return g_failed ? 1 : 0;
 }

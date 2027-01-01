@@ -1,9 +1,5 @@
 [
  {
-  "address": "0x446888",
-  "bytes": "3b 86 64 06 00 00"
- },
- {
   "address": "0x442d9b",
   "bytes": "e8 50 44 05 00"
  },
@@ -12,8 +8,18 @@
   "bytes": "e8 3d 44 05 00"
  },
  {
+  "address": "0x44326c",
+  "bytes": "ff 24 85 74 3d 44 00",
+  "description": "player state dispatch"
+ },
+ {
   "address": "0x44341c",
   "bytes": "83 be 68 06 00 00 03"
+ },
+ {
+  "address": "0x443a93",
+  "bytes": "8b 8e 70 06 00 00",
+  "description": "player state timer's speed pointer"
  },
  {
   "address": "0x447c1b",
@@ -170,10 +176,6 @@
  {
   "address": "0x406d6f",
   "bytes": "b8 01 00 00 00 01 83 68 40 00 00"
- },
- {
-  "address": "0x44647c",
-  "bytes": "e8 3f ce 02 00"
  },
  {
   "address": "0x4629ef",
@@ -411,5 +413,125 @@
   "address": "0x447510",
   "bytes": "33 c0 83 7a 70 01",
   "description": "shot behaviour: decelerate"
+ },
+ {
+  "address": "0x443792",
+  "bytes": "8b 86 68 06 00 00",
+  "description": "invuln blink gate"
+ },
+ {
+  "address": "0x44669d",
+  "bytes": "e8 5e ad fb ff",
+  "description": "shot timer tick"
+ },
+ {
+  "address": "0x443bff",
+  "bytes": "e8 cc 24 00 00",
+  "description": "player firing driver"
+ },
+ {
+  "address": "0x442e9d",
+  "bytes": "8b 87 c4 46 01 00",
+  "description": "player pos_history shift"
+ },
+ {
+  "address": "0x442f90",
+  "bytes": "8b 46 7c 85 c0",
+  "description": "option callback"
+ },
+ {
+  "address": "0x442fa3",
+  "bytes": "8b 97 80 46 01 00",
+  "description": "option chase"
+ },
+ {
+  "address": "0x447040",
+  "bytes": "dc 05 30 eb 4a 00",
+  "description": "Marisa laser length growth"
+ },
+ {
+  "address": "0x4471f5",
+  "bytes": "39 7e 7c 75 24",
+  "description": "Marisa laser hit_this_frame clear"
+ },
+ {
+  "address": "0x44365e",
+  "bytes": "d9 e8 8d be 5c aa 00 00 d9 9e b4 a2 00 00",
+  "description": "speed_mod reset"
+ },
+ {
+  "address": "0x410d91",
+  "bytes": "8b 86 70 0b 00 00",
+  "description": "bullet ex_moveto start pos"
+ },
+ {
+  "address": "0x410e20",
+  "bytes": "d9 86 7c 0b 00 00",
+  "description": "bullet ex_moveto velocity"
+ },
+ {
+  "address": "0x40249b",
+  "bytes": "83 f8 07 75 42",
+  "description": "Interp3::step modes 7 / 0x11"
+ },
+ {
+  "address": "0x41215b",
+  "bytes": "83 f8 07 75 18",
+  "description": "Interp1::step modes 7 / 0x11"
+ },
+ {
+  "address": "0x473315",
+  "bytes": "e8 d6 3e 02 00",
+  "description": "Timer::add countdown ceil"
+ },
+ {
+  "address": "0x43171d",
+  "bytes": "e8 ce 5a 06 00",
+  "description": "LaserLine countdown ceil"
+ },
+ {
+  "address": "0x435756",
+  "bytes": "e8 95 1a 06 00",
+  "description": "LaserCurve countdown ceil"
+ },
+ {
+  "address": "0x43598b",
+  "bytes": "e8 60 18 06 00",
+  "description": "LaserCurve secondary countdown ceil"
+ },
+ {
+  "address": "0x40dd9a",
+  "bytes": "b8 01 00 00 00",
+  "description": "bullet state 2->1 promotion"
+ },
+ {
+  "address": "0x40deac",
+  "bytes": "8b 43 24 85 c0 74 04 48 89 43 24",
+  "description": "bullet EX wait"
+ },
+ {
+  "address": "0x40e081",
+  "bytes": "8b 83 2c 13 00 00 83 f8 03 0f 8c 16 01 00 00 0f 85 a0 00 00 00",
+  "description": "bullet state-3 trigger"
+ },
+ {
+  "address": "0x42fcf3",
+  "bytes": "fe c0 88 46 7c",
+  "description": "LaserManager deferred deletion"
+ },
+ {
+  "address": "0x40dff9",
+  "bytes": "d9 05 28 0a 4c 00",
+  "description": "bullet spawn speed 1"
+ },
+ {
+  "address": "0x40e0da",
+  "bytes": "d9 05 28 0a 4c 00",
+  "description": "bullet spawn speed 2"
+ },
+ {
+  "address": "0x439f3a",
+  "bytes": "f7 05 fc 49 4e 00 00 00 80 00 74 1c",
+  "description": "native F10 size-cycle guard (W1)"
  }
 ]

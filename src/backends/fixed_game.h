@@ -16,59 +16,16 @@ struct DimRule { uint32_t draw_callback; int category; };
    own address instead -- a pool is a fixed array of fixed-stride entries each carrying a VM at
    a fixed offset, so membership is exact arithmetic, not a guess. Pools are checked first. */
 struct DimPool { uint32_t rva; uint32_t stride, count; int category; };
-struct FixedGame {
-    const char* name;
-    const char* executable;
-    const char* sha256;
-    uint32_t image_size;
-    const struct FixedSignature* signatures;
-    size_t signature_count;
-    uint32_t update, update_calls[2], draw, draw_call;
-    uint32_t post_update, post_update_resume, audio_counter;
-    /* The post-update site is a `mov ebx,[rip+audio_counter]` and the register set-up after
-       it, relocated whole: `post_update_size` bytes (0 means 12). On a presentation-only
-       iteration the relay jumps straight to `draw_call`, first running `post_update_skip`
-       for whatever the draw expects the skipped set-up to have left (the build of 2026-09-14
-       uses ebp as its zero register there). */
-    unsigned post_update_size;
-    const unsigned char* post_update_skip; unsigned post_update_skip_size;
-    /* Where the draw ends, for a build whose draw runner is inlined into the frame function
-       (2026-09-14): `draw_call` is then the call that opens the draw and `draw` its target,
-       and `draw_end_call` the call that follows the draw, to `draw_end`. 0 for a build whose
-       whole draw is the one function `draw`. */
-    uint32_t draw_end_call, draw_end;
-    uint32_t wait_site, wait_resume, frame_epilogue;
-    unsigned wait_patch_size;
-    uint32_t present_call, graphics_api, no_vsync;
-    /* Every entry point that draws a VM. Menus and the title screen go through a third
-       one the patch missed for a long time, which is why nothing there was ever smoothed. */
-    uint32_t sprite_draw, sprite_draw_rotated, sprite_draw_menu;
-    uint32_t vm_start[2];
-    unsigned vm_position, vm_age, vm_script, vm_flags;
-    unsigned vm_rotation, vm_scale;   /* radians x/y/z, and the x/y size multipliers */
-    /* The VM's packed draw colour: three colour bytes then alpha in the top byte, copied
-       verbatim into the global the draw path reads. Dimming scales it in place. */
-    unsigned vm_colour;
-    /* The draw runner's per-node dispatch, relocated so the runtime knows which callback is
-       drawing; that is what a sprite is classified by. Same shape as the update runner's. */
-    uint32_t draw_dispatch, draw_dispatch_resume; unsigned draw_dispatch_size;
-    /* The ModRM byte of `mov [rip+x],<node register>`: 0x1d for rbx (0 means that), 0x3d rdi. */
-    unsigned char draw_node_modrm;
-    const struct DimRule* dim_rules; size_t dim_rule_count;
-    const struct DimPool* dim_pools; size_t dim_pool_count;
-    uint32_t fps_counter;             /* the game's own presented-frame count for its readout */
-    uint32_t update_list, draw_list;  /* the two list sentinels, for the node diagnostic */
-    unsigned node_priority, node_callback, node_next, node_argument;
+#define FIXED_MOTION_VARIANTS 2
+#define FIXED_VM_VARIANTS 3
+
+/* Each simulation implementation can have its own callbacks and objects in the same image. */
+struct FixedMotion {
     /* Sub-tick player movement. The motion site is relocated so its per-frame step can be
        scaled; everything the sub-step pass needs to reproduce that step lives here. */
     uint32_t player_motion, player_motion_resume;
     unsigned player_motion_size;
-    uint32_t player, bounds, input_poll;
-    /* Once believed to be "non-zero while a replay drives the input word". That came from a
-       linear xref scan; the byte is non-zero throughout ordinary play, so it no longer gates
-       anything (TH06NC_DEVNOTES section 18); it is logged so a run can identify it. */
-    uint32_t replay_suspect;
-    unsigned pl_position, pl_scale, pl_speed_straight, pl_speed_diagonal;
+    uint32_t player, bounds;
     /* Sub-stepped projectiles. One callback updates bullets and lasers; on a sub-step pass
        it is called directly with `projectile_arg` and only its motion, culling and collision
        are wanted, so each block that must stay at 60 Hz is relocated behind a gate. Every
@@ -91,6 +48,12 @@ struct FixedGame {
     uint32_t proj_timer, proj_timer_resume; unsigned proj_timer_size;
     uint32_t proj_laser_growth, proj_laser_growth_resume; unsigned proj_laser_growth_size;
     uint32_t proj_laser_timer, proj_laser_timer_resume, proj_laser_timer_skip; unsigned proj_laser_timer_size;
+    /* Laser graze flag (`sete al; mov [rsp+0x28],al` right before `CheckLaserHit`). Because
+       `proj_laser_timer` holds the laser timer constant across sub-step passes, leaving this
+       un-gated makes every minor pass on a graze tick pass al=1 (k* laser graze). Clearing al
+       when `proj_minor` is set keeps laser graze at 60 Hz while lethal hit detection stays
+       sub-stepped. */
+    uint32_t proj_laser_graze, proj_laser_graze_resume; unsigned proj_laser_graze_size;
     uint32_t proj_epoch, proj_epoch_resume; unsigned proj_epoch_size;
     /* The item pool is not a projectile, but the projectile callback updates it before it
        touches a single bullet: `item_call` is that call and `item_update` its target. Item
@@ -107,6 +70,53 @@ struct FixedGame {
        it sits in reads the manager through a RIP-relative operand -- so the call is
        redirected instead: `proj_sprite_call` is that call and `proj_sprite_step` its target. */
     uint32_t proj_sprite_call, proj_sprite_step;
+    uint32_t proj_active_count;       /* optional per-tick census recomputed by the callback */
+};
+
+struct FixedVmHooks {
+    uint32_t draw, rotated, menu, start[2];
+};
+
+struct FixedGame {
+    const char* name;
+    const char* executable;
+    const char* sha256;
+    uint32_t image_size;
+    const struct FixedSignature* signatures;
+    size_t signature_count;
+    uint32_t update, update_calls[2], draw, draw_call;
+    uint32_t post_update, post_update_resume, audio_counter;
+    /* The post-update site starts with `mov ebx,[rip+audio_counter]`. On a presentation-only
+       iteration the relay runs `post_update_skip` and jumps straight to `draw_call`. */
+    unsigned post_update_size;
+    const unsigned char* post_update_skip; unsigned post_update_skip_size;
+    /* Opening and closing calls for an inlined draw loop. A separate draw runner
+       can be wrapped by `draw_call` alone. */
+    uint32_t draw_end_call, draw_end;
+    uint32_t wait_site, wait_resume, frame_epilogue;
+    unsigned wait_patch_size;
+    /* Registers restored by the native end-of-frame work bypassed on presentation-only frames. */
+    const unsigned char* wait_skip_restore;
+    unsigned wait_skip_restore_size;
+    uint32_t present_call, graphics_api, no_vsync;
+    /* VM rendering and initialization paths. The title can use its own set of
+       entry points when the simulation implementations have separate managers. */
+    struct FixedVmHooks vm_hooks[FIXED_VM_VARIANTS];
+    unsigned vm_position, vm_age, vm_script, vm_flags;
+    unsigned vm_rotation, vm_scale;   /* radians x/y/z, and the x/y size multipliers */
+    unsigned vm_colour;               /* packed native colour including alpha */
+    uint32_t draw_dispatch, draw_dispatch_resume; unsigned draw_dispatch_size;
+    /* ModRM byte of `mov [rip+x],<node register>`. Zero selects rbx (0x1d). */
+    unsigned char draw_node_modrm;
+    const struct DimRule* dim_rules; size_t dim_rule_count;
+    const struct DimPool* dim_pools; size_t dim_pool_count;
+    uint32_t fps_counter;             /* the game's own presented-frame count for its readout */
+    uint32_t update_list, draw_list;  /* the two list sentinels, for the node diagnostic */
+    unsigned node_priority, node_callback, node_next, node_argument;
+    struct FixedMotion motion[FIXED_MOTION_VARIANTS];
+    uint32_t input_poll, replay_suspect; /* the latter is diagnostic only; see TH06NC_DEVNOTES §18 */
+    unsigned pl_position, pl_scale, pl_speed_straight, pl_speed_diagonal, pl_state, pl_vm;
+    int bounds_are_extent;           /* x/y followed by width/height instead of right/bottom */
     const struct GuardRange* guards;
     size_t guard_count;
 };

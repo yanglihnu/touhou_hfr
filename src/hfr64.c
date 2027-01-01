@@ -32,15 +32,18 @@ static double phase, frequency, deadline;
 static struct FixedClock logic_clock;
 static HANDLE timer;
 static struct FixedPose history[16384];
-/* These three live in the relay page so the relocated movement site can reach them with a
+/* These words live in the data page so the relocated movement sites can reach them with a
    RIP-relative displacement; the DLL's own globals may be further than 2 GB from the game. */
-static float* player_factor; static unsigned char* player_ran;
+static float* player_factor;
+static unsigned char* player_ran[FIXED_MOTION_VARIANTS];
 /* Sub-stepped projectiles: `proj_minor` is 1 while a sub-step pass is running, so the
    gated 60 Hz blocks stand aside; `proj_dt` scales the bullet motion. `proj_ran` is set
    by the manager's frame counter, which only advances on a full pass, so it says whether
    projectiles are being updated at all -- paused, between stages and in menus they are
    not, and the pass must not move anything. */
-static unsigned char* proj_minor; static float* proj_dt; static unsigned char* proj_ran;
+static unsigned char* proj_minor; static float* proj_dt;
+static unsigned char* proj_ran[FIXED_MOTION_VARIANTS];
+static size_t player_variant, projectile_variant;
 /* The node whose draw callback is running, written by the relocated draw dispatch and cleared
    when it returns; NULL outside the runner. A sprite's class is decided by it. */
 static const unsigned char** draw_node;
@@ -76,11 +79,11 @@ typedef uintptr_t (*ItemFn)(void*);
 typedef uintptr_t (*VmStepFn)(void*,void*);
 typedef void (*DrawFn)(void);
 typedef uintptr_t (*SpriteFn)(void*,void*,uintptr_t);
-static SpriteFn sprite_original, rotated_original, menu_sprite_original;
-static SpriteFn vm_start_original[2];
+static SpriteFn vm_original[FIXED_VM_VARIANTS][5];
 static void set_rate(void);
 static int subtick_active(void);
 static int substep_active(void);
+static double now(void);
 static void report(const char* fmt, ...) {
     if (!logfile) return;
     va_list ap; va_start(ap,fmt); vfprintf(logfile,fmt,ap); va_end(ap);
@@ -98,13 +101,26 @@ static const uint8_t* site_expected(uintptr_t addr,size_t n) {
 }
 static double now(void) {LARGE_INTEGER q;QueryPerformanceCounter(&q);return (double)q.QuadPart;}
 static int display_rate(void) {
+    HWND w=GetActiveWindow();
+    if (!w) w=GetForegroundWindow();
+    const char* dev=NULL;
+    MONITORINFOEXA mi;
+    if (w) {
+        HMONITOR mon=MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST);
+        memset(&mi,0,sizeof mi); mi.cbSize=sizeof mi;
+        if (mon && GetMonitorInfoA(mon,(LPMONITORINFO)&mi)) dev=mi.szDevice;
+    }
     DEVMODEA dm={0};dm.dmSize=sizeof dm;
+    if (dev && EnumDisplaySettingsA(dev,ENUM_CURRENT_SETTINGS,&dm) && dm.dmDisplayFrequency>=60)
+        return (int)dm.dmDisplayFrequency;
     return EnumDisplaySettingsA(NULL,ENUM_CURRENT_SETTINGS,&dm) && dm.dmDisplayFrequency>=60 ? (int)dm.dmDisplayFrequency : 60;
 }
 static void set_rate(void) {
     rate=fps ? fps : display_rate(); if (rate<60) rate=60; if (rate>1000) rate=1000;
     if (guard_failed) rate=60;
     deadline=0;
+    subtick_player.armed=0;
+    proj_slice.armed=0;
     memset(history,0,sizeof history);
     LOG("rate=%d, fixed simulation=60, interpolate=%d, subtick=%d, substep=%d, vsync=%d",rate,interpolate,subtick,substep,vsync);
 }
@@ -119,12 +135,21 @@ static int subtick_active(void) {
 static void subtick_move(double tau) {
     double dt = subtick_slice(&subtick_player, tau, subtick_active() && subtick_player.armed);
     if (dt <= 0.0) return;
+    const struct FixedMotion* motion = &game->motion[player_variant];
+    unsigned char* player = (unsigned char*)(base + motion->player);
+    /* Native movement skips states 1 (respawning) and 2 (dying/deathbomb). When sub-stepped
+       projectiles kill the player mid-frame, pl_state flips to 2 before the next native tick
+       clears `armed`; bail out after subtick_slice advances moved_to so the dying player stops
+       moving immediately instead of sliding for the rest of the frame. */
+    if (game->pl_state) {
+        unsigned char state = player[game->pl_state];
+        if (state == 1 || state == 2) return;
+    }
     double t0 = now();
     uint32_t input = ((PollFn)(base + game->input_poll))(0);
     double cost = (now() - t0) / frequency;
     if (cost > subtick_poll_max) subtick_poll_max = cost;
     ++subtick_polls;
-    unsigned char* player = (unsigned char*)(base + game->player);
     const float* straight = (const float*)(player + game->pl_speed_straight);
     const float* diagonal = (const float*)(player + game->pl_speed_diagonal);
     float dx, dy;
@@ -132,7 +157,9 @@ static void subtick_move(double tau) {
     if (dx == 0 && dy == 0) return;
     float* position = (float*)(player + game->pl_position);
     const float* scale = (const float*)(player + game->pl_scale);
-    const float* bounds = (const float*)(base + game->bounds);
+    const float* bounds = (const float*)(base + motion->bounds);
+    /* Native bounds hold {low_x, low_y, width, height} across all TH06NC builds,
+       and subtick_clamp already adds low + size (never add bounds[0..1] twice). */
     position[0] = subtick_clamp(position[0] + dx * scale[0] * (float)dt, bounds[0], bounds[2]);
     position[1] = subtick_clamp(position[1] + dy * scale[1] * (float)dt, bounds[1], bounds[3]);
     ++subtick_moves;
@@ -152,9 +179,13 @@ static int substep_active(void) {
 static void projectiles_slice(double tau) {
     double dt = subtick_slice(&proj_slice, tau, substep_active() && proj_slice.armed);
     if (dt <= 0.0) return;
+    const struct FixedMotion* motion = &game->motion[projectile_variant];
+    unsigned* active_count = motion->proj_active_count ? (unsigned*)(base + motion->proj_active_count) : NULL;
+    unsigned saved_count = active_count ? *active_count : 0;
     *proj_dt = (float)dt;
     *proj_minor = 1;
-    ((ProjFn)(base + game->projectile))(base + game->projectile_arg);
+    ((ProjFn)(base + motion->projectile))(base + motion->projectile_arg);
+    if (active_count) *active_count = saved_count;
     *proj_minor = 0;
     *proj_dt = 0.0f;
     ++proj_passes;
@@ -165,9 +196,9 @@ static void projectiles_slice(double tau) {
    an item awards score and power -- so on a sub-step pass it has to stand aside entirely, or
    items fall at the tick rate. Rendering still shows them moving smoothly, because each item
    carries its own sprite VM and the sprite hook interpolates that like any other. */
-static uintptr_t item_update(void* pool) {
+static uintptr_t item_update_for(size_t variant, void* pool) {
     if (proj_minor && *proj_minor) {++items_skipped;return 0;}
-    return ((ItemFn)(base+game->item_update))(pool);
+    return ((ItemFn)(base+game->motion[variant].item_update))(pool);
 }
 /* And the same for the sprite VM every bullet carries. The callback steps it once at the
    tail of the per-bullet loop, and a step is a whole frame of the bullet's ANM script: the
@@ -176,10 +207,17 @@ static uintptr_t item_update(void* pool) {
    like the timer four instructions later and like the laser loop's identical step. What is
    lost is smoothness within the tick, and the sprite hook already interpolates that.
    The caller discards the result; 1 is what the stepper answers for a VM with no script. */
-static uintptr_t sprite_vm_step(void* manager, void* vm) {
+static uintptr_t sprite_vm_step_for(size_t variant, void* manager, void* vm) {
     if (proj_minor && *proj_minor) {++sprite_steps_held;return 1;}
-    return ((VmStepFn)(base+game->proj_sprite_step))(manager,vm);
+    return ((VmStepFn)(base+game->motion[variant].proj_sprite_step))(manager,vm);
 }
+static uintptr_t item_update(void* pool) {return item_update_for(0,pool);}
+static uintptr_t item_update_1(void* pool) {return item_update_for(1,pool);}
+static uintptr_t sprite_vm_step(void* manager,void* vm) {return sprite_vm_step_for(0,manager,vm);}
+static uintptr_t sprite_vm_step_1(void* manager,void* vm) {return sprite_vm_step_for(1,manager,vm);}
+static const ItemFn item_updates[FIXED_MOTION_VARIANTS]={item_update,item_update_1};
+static const VmStepFn sprite_vm_steps[FIXED_MOTION_VARIANTS]={sprite_vm_step,sprite_vm_step_1};
+
 /* Scheduling uses elapsed time: a blocked Present must not slow the simulation just
    because the requested presentation rate exceeds the actual display rate. At most
    one native update is made per outer loop; severe stalls retain native slowdown. */
@@ -187,19 +225,30 @@ static uintptr_t update_first(void* result) {
     if (pending_rate) {pending_rate=0;set_rate();}
     major=fixed_clock_step_at(&logic_clock,now(),frequency,rate,speed_pct,&phase);
     if (major) {
-        /* Finish the outgoing frame's projectile motion before the next frame's logic sees
-           it, so the 60 Hz pass reads exactly the positions the unmodified game would. */
+        /* Finish the outgoing frame's player and projectile motion before the next
+           frame's 60 Hz logic sees them, so both land on the exact native boundary. */
+        subtick_move((double)ticks + 1.0);
         projectiles_slice((double)ticks + 1.0);
+        int was_pl_armed = subtick_player.armed;
+        int was_pr_armed = proj_slice.armed;
         ++ticks;
         /* 1.0 reproduces the original instruction exactly, so with the feature off the
            relocated site is bit-identical to the game's own code. */
         if (player_factor) *player_factor=subtick_active()?0.0f:1.0f;
-        if (player_ran) *player_ran=0;
         if (proj_dt) *proj_dt=substep_active()?0.0f:1.0f;
-        if (proj_ran) *proj_ran=0;
+        for (size_t i=0;i<FIXED_MOTION_VARIANTS;++i) {
+            if (player_ran[i]) *player_ran[i]=0;
+            if (proj_ran[i]) *proj_ran[i]=0;
+        }
         uintptr_t r=((UpdateFn)(base+game->update))(result);
-        subtick_player.armed=player_ran && *player_ran;
-        proj_slice.armed=proj_ran && *proj_ran;
+        subtick_player.armed=proj_slice.armed=0;
+        for (size_t i=0;i<FIXED_MOTION_VARIANTS;++i) {
+            if (player_ran[i] && *player_ran[i]) {player_variant=i;subtick_player.armed=1;}
+            if (proj_ran[i] && *proj_ran[i]) {projectile_variant=i;proj_slice.armed=1;}
+        }
+        if (!was_pl_armed && subtick_player.armed) subtick_player.moved_to=(double)ticks;
+        if (!was_pr_armed && proj_slice.armed) proj_slice.moved_to=(double)ticks;
+        projectiles_slice((double)ticks+phase);
         subtick_move((double)ticks+phase);
         return (unsigned char)r; /* AH=0 is the post-update relay's normal path. */
     }
@@ -208,7 +257,19 @@ static uintptr_t update_first(void* result) {
     return 0x100; /* AL=0 (normal), AH=1 (skip native audio/fast-forward bookkeeping). */
 }
 static uintptr_t update_extra(void* result) {
-    ++ticks; return ((UpdateFn)(base+game->update))(result);
+    subtick_move((double)ticks + 1.0);
+    projectiles_slice((double)ticks + 1.0);
+    float saved_pf = player_factor ? *player_factor : 1.0f;
+    float saved_pd = proj_dt ? *proj_dt : 1.0f;
+    if (player_factor) *player_factor = 1.0f;
+    if (proj_dt) *proj_dt = 1.0f;
+    ++ticks;
+    uintptr_t r=((UpdateFn)(base+game->update))(result);
+    subtick_player.moved_to=(double)ticks;
+    proj_slice.moved_to=(double)ticks;
+    if (player_factor) *player_factor = saved_pf;
+    if (proj_dt) *proj_dt = saved_pd;
+    return r;
 }
 static uint64_t guard_hash(void) {
     uint64_t h=14695981039346656037ull;
@@ -279,7 +340,7 @@ static void draw_check(void) {
     }
 }
 static void draw_frame(void) {
-    draw_before=guard_hash();
+    if (!guard_failed) draw_before=guard_hash();
     ((DrawFn)(base+game->draw))();
     if (!game->draw_end_call) draw_check();
 }
@@ -301,19 +362,23 @@ static void reset_vm(void* vm) {
     struct FixedPose* h=history_slot((uintptr_t)vm,0);
     if (h) memset(h,0,sizeof *h);
 }
-static uintptr_t vm_start_0(void* m,void* v,uintptr_t script) {reset_vm(v);return vm_start_original[0](m,v,script);}
-static uintptr_t vm_start_1(void* m,void* v,uintptr_t script) {reset_vm(v);return vm_start_original[1](m,v,script);}
 /* Which class is being drawn right now, from the callback the draw runner is in. */
 /* A VM that belongs to one of the profile's pools is classified by the pool, whatever callback
    is drawing it: the item pool shares its callback with the bullets. `rva` is the first entry's
    VM, so an address matches only if it is that VM or an exact multiple of the stride past it. */
+static int dim_any_enabled(void) {
+    for (int i=0;i<DIM_COUNT;++i) if (dim_percent[i]>0) return 1;
+    return 0;
+}
 static int dim_pool_class(const unsigned char* vm) {
     for (size_t i=0;i<game->dim_pool_count;++i) {
         const struct DimPool* p=&game->dim_pools[i];
+        if (!p->stride || !p->count) continue;
         uintptr_t first=base+p->rva;
         if ((uintptr_t)vm<first) continue;
         uintptr_t offset=(uintptr_t)vm-first;
-        if (offset%p->stride==0 && offset/p->stride<p->count) return p->category;
+        uintptr_t span=(uintptr_t)p->stride*p->count;
+        if (offset<span && offset%p->stride==0) return p->category;
     }
     return DIM_NONE;
 }
@@ -344,9 +409,55 @@ static uint32_t dim_fade_colour(uint32_t colour,int percent,int klass) {
     uint32_t alpha=((colour>>24)&0xff)*keep/100u;
     return (colour&0x00ffffffu)|(alpha<<24);
 }
+/* Playfield draw priorities in TH06NC:
+   5-6 = stage background, 7 = bomb/death darkener, 9/11 = player & player shots,
+   10 = enemies, 12 = effects, 14 = bullets/lasers/items.
+   Menus (0), main state (3), ASCII/text (13, 19), HUD digits (15), and fade/UI overlays
+   (17, 18, 20) stay interpolated (predict=0) so they never overshoot or jitter. */
+static int is_playfield_priority(short prio) {
+    return (prio >= 5 && prio <= 12) || prio == 14;
+}
+static int is_playfield_vm(void) {
+    if (!draw_node || !*draw_node) return 0;
+    return is_playfield_priority(*(const short*)(*draw_node + game->node_priority));
+}
+/* VMs whose position is already advanced live between native ticks:
+   - state-1 bullets (+0x50 inside each 0x620 slot starting at projectile_arg+8; states 2..5
+     use +0x170..+0x4d0 and remain 60 Hz)
+   - lasers (embedded VMs inside projectile_arg + [0xf5008, 0xff640))
+   - the player's own sprite VM (player + pl_vm) while sub-tick player movement is armed.
+   Keeping their position native avoids double-prediction on major/minor frames while
+   letting rotation and 60 Hz scale channels keep smoothing. */
+static int is_substepped_vm(const unsigned char* vm) {
+    uintptr_t addr = (uintptr_t)vm;
+    if (substep_active() && proj_slice.armed) {
+        const struct FixedMotion* m = &game->motion[projectile_variant];
+        if (m->projectile_arg) {
+            uintptr_t mgr = base + m->projectile_arg;
+            uintptr_t bullets = mgr + 8u;
+            if (addr >= bullets && addr < bullets + 640u * 0x620u) {
+                if ((addr - bullets) % 0x620u == 0x50u) return 1;
+            } else if (addr >= mgr + 0xf5008u && addr < mgr + 0xff640u) {
+                return 1;
+            }
+        }
+    }
+    if (subtick_active() && subtick_player.armed) {
+        const struct FixedMotion* m = &game->motion[player_variant];
+        if (m->player && game->pl_vm && addr == base + m->player + game->pl_vm) return 1;
+    }
+    return 0;
+}
 static uintptr_t sprite(SpriteFn original,void* manager,void* vm,uintptr_t flags) {
     ++sprite_calls;
-    if (depth || !vm || !interpolate || guard_failed || rate==60) {
+    if (depth || !vm) {
+        ++sprite_skipped_off;
+        return original(manager,vm,flags);
+    }
+    int do_smooth = !guard_failed && (rate>60 || speed_pct<100) &&
+                    (interpolate || subtick_active() || substep_active());
+    int do_dim = game->vm_colour && dim_any_enabled();
+    if (!do_smooth && !do_dim && !debug) {
         ++sprite_skipped_off;
         return original(manager,vm,flags);
     }
@@ -357,34 +468,41 @@ static uintptr_t sprite(SpriteFn original,void* manager,void* vm,uintptr_t flags
         return original(manager,vm,flags);
     }
     unsigned char* p=vm;
-    uintptr_t script; int age;
+    if (debug) census_add();
     float saved[3], out[3], turn[3], turn_out[3], size[2], size_out[2];
-    memcpy(saved,p+game->vm_position,sizeof saved);
-    memcpy(&script,p+game->vm_script,sizeof script);
-    memcpy(&age,p+game->vm_age,sizeof age);
-    memcpy(turn,p+game->vm_rotation,sizeof turn);
-    memcpy(size,p+game->vm_scale,sizeof size);
-    struct FixedPose* h=history_slot((uintptr_t)vm,1);
-    ++samples; census_add();
-    int predict=subtick_active();
-    int changed=h && fixed_pose(h,(uintptr_t)vm,script,ticks,age,saved,phase,predict,out);
-    /* Rotation and scale ride on the same decision: a menu that spins or grows a step per
-       60 Hz frame looks exactly as stepped as one that moves, and most of them do both. */
-    int turned=h && fixed_pose_extra(h,turn,size,phase,predict,turn_out,size_out);
-    if (changed) {memcpy(p+game->vm_position,out,sizeof out);++blends;}
-    if (turned) {memcpy(p+game->vm_rotation,turn_out,sizeof turn_out);
-                 memcpy(p+game->vm_scale,size_out,sizeof size_out);}
-    /* Dimming rides on the same wrap: scale the colour the game is about to copy into its
-       draw colour, then put it back, exactly as the position is handled. */
-    int klass=game->vm_colour?dim_pool_class(p):DIM_NONE;
-    if (klass==DIM_NONE && game->vm_colour) klass=dim_class();
-    int percent=(klass>=0 && klass<DIM_COUNT)?dim_percent[klass]:0;
+    int changed=0, turned=0;
+    if (do_smooth) {
+        uintptr_t script; int age;
+        memcpy(saved,p+game->vm_position,sizeof saved);
+        memcpy(&script,p+game->vm_script,sizeof script);
+        memcpy(&age,p+game->vm_age,sizeof age);
+        memcpy(turn,p+game->vm_rotation,sizeof turn);
+        memcpy(size,p+game->vm_scale,sizeof size);
+        struct FixedPose* h=history_slot((uintptr_t)vm,1);
+        ++samples;
+        int predict=(subtick_active() || substep_active()) && is_playfield_vm();
+        int pos_live=is_substepped_vm(p);
+        changed=h && fixed_pose_ex(h,(uintptr_t)vm,script,ticks,age,saved,phase,predict,pos_live,out);
+        /* Rotation and scale ride on the same decision: a menu that spins or grows a step per
+           60 Hz frame looks exactly as stepped as one that moves, and most of them do both. */
+        turned=h && fixed_pose_extra(h,turn,size,phase,predict,turn_out,size_out);
+        if (changed) {memcpy(p+game->vm_position,out,sizeof out);++blends;}
+        if (turned) {memcpy(p+game->vm_rotation,turn_out,sizeof turn_out);
+                     memcpy(p+game->vm_scale,size_out,sizeof size_out);}
+    }
+    /* Dimming rides on the same wrap and stays active even at 60 Hz or with smoothing off. */
+    int percent=0;
     uint32_t colour=0;
-    if (percent>0) {
-        memcpy(&colour,p+game->vm_colour,sizeof colour);
-        uint32_t faded=dim_fade_colour(colour,percent,klass);
-        memcpy(p+game->vm_colour,&faded,sizeof faded);
-        ++dim_faded;
+    if (do_dim) {
+        int klass=dim_pool_class(p);
+        if (klass==DIM_NONE) klass=dim_class();
+        percent=(klass>=0 && klass<DIM_COUNT)?dim_percent[klass]:0;
+        if (percent>0) {
+            memcpy(&colour,p+game->vm_colour,sizeof colour);
+            uint32_t faded=dim_fade_colour(colour,percent,klass);
+            memcpy(p+game->vm_colour,&faded,sizeof faded);
+            ++dim_faded;
+        }
     }
     ++depth;
     uintptr_t result=original(manager,vm,flags);
@@ -396,13 +514,37 @@ static uintptr_t sprite(SpriteFn original,void* manager,void* vm,uintptr_t flags
                  memcpy(p+game->vm_scale,size,sizeof size);}
     return result;
 }
-static uintptr_t sprite_draw(void* m,void* v,uintptr_t f) {return sprite(sprite_original,m,v,f);}
-static uintptr_t rotated_draw(void* m,void* v,uintptr_t f) {return sprite(rotated_original,m,v,f);}
-static uintptr_t menu_draw(void* m,void* v,uintptr_t f) {return sprite(menu_sprite_original,m,v,f);}
+#define VM_HOOKS(n) \
+static uintptr_t sprite_draw_##n(void* m,void* v,uintptr_t f) {return sprite(vm_original[n][0],m,v,f);} \
+static uintptr_t rotated_draw_##n(void* m,void* v,uintptr_t f) {return sprite(vm_original[n][1],m,v,f);} \
+static uintptr_t menu_draw_##n(void* m,void* v,uintptr_t f) {return sprite(vm_original[n][2],m,v,f);} \
+static uintptr_t vm_start_##n(void* m,void* v,uintptr_t s) {reset_vm(v);return vm_original[n][3](m,v,s);} \
+static uintptr_t vm_reset_##n(void* m,void* v,uintptr_t s) {reset_vm(v);return vm_original[n][4](m,v,s);}
+VM_HOOKS(0)
+VM_HOOKS(1)
+VM_HOOKS(2)
+#undef VM_HOOKS
+
+static int create_vm_hooks(void) {
+    static const SpriteFn hooks[FIXED_VM_VARIANTS][5]={
+        {sprite_draw_0,rotated_draw_0,menu_draw_0,vm_start_0,vm_reset_0},
+        {sprite_draw_1,rotated_draw_1,menu_draw_1,vm_start_1,vm_reset_1},
+        {sprite_draw_2,rotated_draw_2,menu_draw_2,vm_start_2,vm_reset_2},
+    };
+    for (size_t i=0;i<FIXED_VM_VARIANTS;++i) {
+        const struct FixedVmHooks* vm=&game->vm_hooks[i];
+        const uint32_t sites[]={vm->draw,vm->rotated,vm->menu,vm->start[0],vm->start[1]};
+        for (size_t j=0;j<sizeof sites/sizeof *sites;++j)
+            if (sites[j] && MH_CreateHook((void*)(base+sites[j]),hooks[i][j],(void**)&vm_original[i][j])!=MH_OK)
+                return 0;
+    }
+    return 1;
+}
 static HRESULT present(IDXGISwapChain* swap,UINT sync,UINT flags) {
     (void)sync;
-    if (!(flags & DXGI_PRESENT_TEST) && menu_key_code) hfr_d3d11_overlay(swap);
+    if (!(flags & DXGI_PRESENT_TEST)) hfr_d3d11_overlay(swap);
     *(int*)(base+game->no_vsync)=!vsync;
+    if (vsync) flags&=~(UINT)DXGI_PRESENT_ALLOW_TEARING;
     return IDXGISwapChain_Present(swap,vsync?1:0,flags);
 }
 static int wait_frame(void) {
@@ -445,27 +587,30 @@ static int wait_frame(void) {
         /* A feature that is switched on but did nothing all window is a bug, not a mode.
            Say which term is holding it back, and print the byte once believed to be the
            replay flag (TH06NC_DEVNOTES section 18) so a run can finally say what it really does. */
-        LOG("sprites: %llu calls, %llu off, %llu stack, %llu sampled, %llu blended",
-            (unsigned long long)sprite_calls,(unsigned long long)sprite_skipped_off,
-            (unsigned long long)sprite_skipped_stack,(unsigned long long)samples,
-            (unsigned long long)blends);
-        {   /* sprites per draw callback: the map a dimming rule table is built from */
-            char line[480]; int n=0; n+=snprintf(line+n,sizeof line-n,"sprites by callback:");
-            for (int i=0;i<CENSUS && census[i].count;++i)
-                if (n<(int)sizeof line-24)
-                    n+=snprintf(line+n,sizeof line-n," %d@%x=%llu",census[i].prio,
-                        (unsigned)census[i].rva,(unsigned long long)census[i].count);
-            if (census[0].count) LOG("%s",line);
-            memset(census,0,sizeof census);
+        if (debug) {
+            LOG("sprites: %llu calls, %llu off, %llu stack, %llu sampled, %llu blended",
+                (unsigned long long)sprite_calls,(unsigned long long)sprite_skipped_off,
+                (unsigned long long)sprite_skipped_stack,(unsigned long long)samples,
+                (unsigned long long)blends);
+            {   /* sprites per draw callback: the map a dimming rule table is built from */
+                char line[480]; int n=0; n+=snprintf(line+n,sizeof line-n,"sprites by callback:");
+                for (int i=0;i<CENSUS && census[i].count;++i)
+                    if (n<(int)sizeof line-24)
+                        n+=snprintf(line+n,sizeof line-n," %d@%x=%llu",census[i].prio,
+                            (unsigned)census[i].rva,(unsigned long long)census[i].count);
+                if (census[0].count) LOG("%s",line);
+                memset(census,0,sizeof census);
+            }
+            if (dim_faded) LOG("dimming: %llu sprites faded",(unsigned long long)dim_faded);
+            log_lists("registered");
         }
-        if (dim_faded) LOG("dimming: %llu sprites faded",(unsigned long long)dim_faded);
-        log_lists("registered");
         if ((subtick && subtick_polls==pt) || (substep && proj_passes==qt))
             LOG("idle: subtick=%d(+%llu polls, armed=%d) substep=%d(+%llu passes, armed=%d) "
                 "rate=%d guard=%d player_ran=%d proj_ran=%d suspect[%x]=%u",
                 subtick,(unsigned long long)(subtick_polls-pt),subtick_player.armed,
                 substep,(unsigned long long)(proj_passes-qt),proj_slice.armed,
-                rate,guard_failed,player_ran?*player_ran:-1,proj_ran?*proj_ran:-1,
+                rate,guard_failed,player_ran[player_variant]?*player_ran[player_variant]:-1,
+                proj_ran[projectile_variant]?*proj_ran[projectile_variant]:-1,
                 (unsigned)game->replay_suspect,
                 game->replay_suspect?*(const unsigned char*)(base+game->replay_suspect):0);
         if (proj_passes) LOG("substep %s: %llu projectile passes (%.2f/s, %.2f per frame), "
@@ -503,6 +648,7 @@ static int queue_call(uint32_t rva,void* target) {
 }
 static int prepare_patches(void) {
     SYSTEM_INFO si;GetSystemInfo(&si);
+    relay_used=0;
     uintptr_t start=base&~((uintptr_t)si.dwAllocationGranularity-1);
     for (uintptr_t delta=si.dwAllocationGranularity;delta<0x70000000;delta+=si.dwAllocationGranularity) {
         relay_page=VirtualAlloc((void*)(start+delta),8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
@@ -511,114 +657,120 @@ static int prepare_patches(void) {
         if (relay_page) break;
     }
     if (!relay_page) return 0;
-    data_page=relay_page+4096;player_factor=NULL;player_ran=NULL;
-    proj_minor=NULL;proj_dt=NULL;proj_ran=NULL;draw_node=NULL;
+    data_page=relay_page+4096;player_factor=NULL;
+    proj_minor=NULL;proj_dt=NULL;draw_node=NULL;
+    memset(player_ran,0,sizeof player_ran);
+    memset(proj_ran,0,sizeof proj_ran);
     patch_begin();
     if (!queue_call(game->update_calls[0],update_first) || !queue_call(game->update_calls[1],update_extra) ||
         !queue_call(game->draw_call,draw_frame) || !queue_call(game->present_call,present) ||
-        (game->draw_end_call && !queue_call(game->draw_end_call,draw_end_frame))) return 0;
+        (game->draw_end_call && !queue_call(game->draw_end_call,draw_end_frame))) goto fail;
     unsigned char b[32];memset(b,0x90,sizeof b);
+    uintptr_t wait_skip=base+game->frame_epilogue;
+    if (game->wait_skip_restore_size) {
+        unsigned restore_size=game->wait_skip_restore_size;
+        if (restore_size>27 || relay_used+32>4096) goto fail;
+        unsigned char* restore=relay_page+relay_used;relay_used+=32;
+        memcpy(restore,game->wait_skip_restore,restore_size);
+        restore[restore_size]=0xe9;
+        if (!rel32(restore+restore_size+1,(uintptr_t)restore+restore_size+5,wait_skip)) goto fail;
+        wait_skip=(uintptr_t)restore;
+    }
+    void* wait_relay=relay(wait_frame);
+    if (!wait_relay || game->wait_patch_size<18 || game->wait_patch_size>sizeof b) goto fail;
     b[0]=0xe8;
-    if (!rel32(b+1,base+game->wait_site+5,(uintptr_t)relay(wait_frame))) return 0;
+    if (!rel32(b+1,base+game->wait_site+5,(uintptr_t)wait_relay)) goto fail;
     b[5]=0x85;b[6]=0xc0;b[7]=0x0f;b[8]=0x85;
-    if (!rel32(b+9,base+game->wait_site+13,base+game->frame_epilogue)) return 0;
+    if (!rel32(b+9,base+game->wait_site+13,wait_skip)) goto fail;
     b[13]=0xe9;
     if (!rel32(b+14,base+game->wait_site+18,base+game->wait_resume) ||
-        !patch_bytes(base+game->wait_site,b,game->wait_patch_size,NULL)) return 0;
+        !patch_bytes(base+game->wait_site,b,game->wait_patch_size,NULL)) goto fail;
     /* Skip the native fast-forward/audio work on a presentation-only iteration.
        On real ticks reproduce the three displaced instructions exactly. */
     /* test ah,ah; jnz skip; mov ebx,[rip+audio_counter]; <the rest of the site, copied>;
        jmp resume; skip: <post_update_skip>; jmp draw_call. */
     unsigned post_size=game->post_update_size?game->post_update_size:12;
-    if (post_size<6 || post_size>sizeof b || game->post_update_skip_size>8) return 0;
+    if (post_size<6 || post_size>sizeof b || game->post_update_skip_size>8 || relay_used+64>4096) goto fail;
     unsigned char* p=relay_page+relay_used;relay_used+=64;size_t k=0;
     p[k++]=0x84;p[k++]=0xe4;
     p[k++]=0x0f;p[k++]=0x85;unsigned char* to_skip=p+k;k+=4;
     p[k++]=0x8b;p[k++]=0x1d;
-    if (!rel32(p+k,(uintptr_t)p+k+4,base+game->audio_counter)) return 0;
+    if (!rel32(p+k,(uintptr_t)p+k+4,base+game->audio_counter)) goto fail;
     k+=4;
     memcpy(p+k,(const void*)(base+game->post_update+6),post_size-6);k+=post_size-6;
     p[k++]=0xe9;
-    if (!rel32(p+k,(uintptr_t)p+k+4,base+game->post_update_resume)) return 0;
+    if (!rel32(p+k,(uintptr_t)p+k+4,base+game->post_update_resume)) goto fail;
     k+=4;
-    if (!rel32(to_skip,(uintptr_t)to_skip+4,(uintptr_t)p+k)) return 0;
+    if (!rel32(to_skip,(uintptr_t)to_skip+4,(uintptr_t)p+k)) goto fail;
     if (game->post_update_skip_size) {memcpy(p+k,game->post_update_skip,game->post_update_skip_size);k+=game->post_update_skip_size;}
     p[k++]=0xe9;
-    if (!rel32(p+k,(uintptr_t)p+k+4,base+game->draw_call)) return 0;
+    if (!rel32(p+k,(uintptr_t)p+k+4,base+game->draw_call)) goto fail;
     memset(b,0x90,post_size);b[0]=0xe9;
-    if (!rel32(b+1,base+game->post_update+5,(uintptr_t)p) || !patch_bytes(base+game->post_update,b,post_size,NULL)) return 0;
-    /* Player movement. The two multiplies that turn a held direction into this frame's step
-       gain a factor the sub-tick pass owns; the site is relocated whole so the store between
-       them -- the facing direction the animation triggers already consumed -- keeps its place.
-       A byte store records that the site ran, which is how the pass knows the player is in a
-       state that moves at all: paused, dying and between stages it simply never executes. */
+    if (!rel32(b+1,base+game->post_update+5,(uintptr_t)p) || !patch_bytes(base+game->post_update,b,post_size,NULL)) goto fail;
     /* Sub-stepped projectiles. Each gate has the same shape: test the pass flag, then either
        run the relocated bytes and resume, or jump past the block. The flag is tested before
        the relocated instructions so the flags they set are the ones that survive -- the state
        switch's `sub ecx,r12d` is read by the `je` at its resume, and by this gate's own `je`
        when it has an `other` target to choose between. */
-    if (game->projectile) {
+    for (size_t variant=0;variant<FIXED_MOTION_VARIANTS;++variant) {
+        const struct FixedMotion* motion=&game->motion[variant];
+        if (!motion->projectile) continue;
         proj_minor=data_page+8; *proj_minor=0;
         proj_dt=(float*)(data_page+12); *proj_dt=1.0f;
-        proj_ran=data_page+16; *proj_ran=0;
+        proj_ran[variant]=data_page+16+variant; *proj_ran[variant]=0;
         struct Gate { uint32_t site, resume, skip, other; unsigned size; int mark; } gates[] = {
-            {game->proj_states, game->proj_states_resume, game->proj_states_skip, game->proj_states_other, game->proj_states_size, 0},
-            {game->proj_offscreen, game->proj_offscreen_resume, game->proj_offscreen_resume, 0, game->proj_offscreen_size, 0},
-            {game->proj_timer, game->proj_timer_resume, game->proj_timer_resume, 0, game->proj_timer_size, 0},
-            {game->proj_laser_timer, game->proj_laser_timer_resume, game->proj_laser_timer_skip, 0, game->proj_laser_timer_size, 0},
-            {game->proj_epoch, game->proj_epoch_resume, game->proj_epoch_resume, 0, game->proj_epoch_size, 1},
+            {motion->proj_states, motion->proj_states_resume, motion->proj_states_skip, motion->proj_states_other, motion->proj_states_size, 0},
+            {motion->proj_offscreen, motion->proj_offscreen_resume, motion->proj_offscreen_resume, 0, motion->proj_offscreen_size, 0},
+            {motion->proj_timer, motion->proj_timer_resume, motion->proj_timer_resume, 0, motion->proj_timer_size, 0},
+            {motion->proj_laser_timer, motion->proj_laser_timer_resume, motion->proj_laser_timer_skip, 0, motion->proj_laser_timer_size, 0},
+            {motion->proj_epoch, motion->proj_epoch_resume, motion->proj_epoch_resume, 0, motion->proj_epoch_size, 1},
         };
         for (size_t i=0;i<sizeof gates/sizeof *gates;++i) {
             const struct Gate* g=&gates[i];
-            if (relay_used+96>4096) return 0;
+            if (g->size<5 || g->size>sizeof b || relay_used+96>4096) goto fail;
             unsigned char* q=relay_page+relay_used;relay_used+=96;size_t k=0;
             q[k]=0x80;q[k+1]=0x3d;q[k+6]=0x00;              /* cmp byte [rip+minor],0 */
-            if (!rel32(q+k+2,(uintptr_t)(q+k+7),(uintptr_t)proj_minor)) return 0;
+            if (!rel32(q+k+2,(uintptr_t)(q+k+7),(uintptr_t)proj_minor)) goto fail;
             k+=7;
             size_t branch=k; q[k]=0x75;k+=2;                /* jne skip; filled in below */
             memcpy(q+k,(const void*)(base+g->site),g->size);k+=g->size;
             if (g->mark) {                                  /* mov byte [rip+ran],1 */
                 q[k]=0xc6;q[k+1]=0x05;q[k+6]=1;
-                if (!rel32(q+k+2,(uintptr_t)(q+k+7),(uintptr_t)proj_ran)) return 0;
+                if (!rel32(q+k+2,(uintptr_t)(q+k+7),(uintptr_t)proj_ran[variant])) goto fail;
                 k+=7;
             }
             q[k]=0xe9;                                      /* jmp resume */
-            if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+g->resume)) return 0;
+            if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+g->resume)) goto fail;
             k+=5;
             q[branch+1]=(unsigned char)(k-(branch+2));      /* jne lands on the skip jump */
             if (g->other) {
-                /* A gate that has to know what it is skipping: the relocated bytes run on
-                   this side too, purely for the comparison they leave in the flags, and the
-                   pass continues at one of two places according to the answer. Re-running
-                   them is safe because they only read -- the state word and two registers
-                   the switch itself was about to consume. */
                 memcpy(q+k,(const void*)(base+g->site),g->size);k+=g->size;
                 q[k]=0x0f;q[k+1]=0x84;                      /* je skip */
-                if (!rel32(q+k+2,(uintptr_t)(q+k+6),base+g->skip)) return 0;
+                if (!rel32(q+k+2,(uintptr_t)(q+k+6),base+g->skip)) goto fail;
                 k+=6;
                 q[k]=0xe9;                                  /* jmp other */
-                if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+g->other)) return 0;
+                if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+g->other)) goto fail;
                 k+=5;
             } else {
                 q[k]=0xe9;                                  /* skip: jump past the block */
-                if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+g->skip)) return 0;
+                if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+g->skip)) goto fail;
                 k+=5;
             }
             memset(b,0x90,g->size);b[0]=0xe9;
             if (!rel32(b+1,base+g->site+5,(uintptr_t)q) ||
-                !patch_bytes(base+g->site,b,g->size,NULL)) return 0;
+                !patch_bytes(base+g->site,b,g->size,NULL)) goto fail;
         }
         /* The motion itself is not relocated but rewritten: each axis gains a multiply by the
            sub-step's length before it is added to the position. Off, the length is 1.0 and
            the multiply is exact, so the result is bit-identical to the original adds. */
-        if (relay_used+96>4096) return 0;
+        if (motion->proj_motion_size<5 || motion->proj_motion_size>sizeof b || relay_used+96>4096) goto fail;
         unsigned char* m=relay_page+relay_used;relay_used+=96;size_t k=0;
         static const unsigned char axis[3][3]={{0x53,0x30,0x08},{0x4b,0x34,0x0c},{0x43,0x38,0x10}};
         for (int a=0;a<3;++a) {
             const unsigned char* x=axis[a];
             m[k]=0xf3;m[k+1]=0x0f;m[k+2]=0x10;m[k+3]=x[0];m[k+4]=x[2];k+=5;   /* movss xmmN,[rbx+vel] */
             m[k]=0xf3;m[k+1]=0x0f;m[k+2]=0x59;m[k+3]=(unsigned char)((x[0]&0x38)|0x05);
-            if (!rel32(m+k+4,(uintptr_t)(m+k+8),(uintptr_t)proj_dt)) return 0; /* mulss xmmN,[rip+dt] */
+            if (!rel32(m+k+4,(uintptr_t)(m+k+8),(uintptr_t)proj_dt)) goto fail; /* mulss xmmN,[rip+dt] */
             k+=8;
             m[k]=0xf3;m[k+1]=0x0f;m[k+2]=0x58;m[k+3]=x[0];m[k+4]=x[1];k+=5;   /* addss xmmN,[rbx+pos] */
             m[k]=0xf3;m[k+1]=0x0f;m[k+2]=0x11;m[k+3]=x[0];m[k+4]=x[1];k+=5;   /* movss [rbx+pos],xmmN */
@@ -628,95 +780,252 @@ static int prepare_patches(void) {
             }
         }
         m[k]=0xe9;
-        if (!rel32(m+k+1,(uintptr_t)(m+k+5),base+game->proj_motion_resume)) return 0;
+        if (!rel32(m+k+1,(uintptr_t)(m+k+5),base+motion->proj_motion_resume)) goto fail;
         k+=5;
-        memset(b,0x90,game->proj_motion_size);b[0]=0xe9;
-        if (!rel32(b+1,base+game->proj_motion+5,(uintptr_t)m) ||
-            !patch_bytes(base+game->proj_motion,b,game->proj_motion_size,NULL)) return 0;
+        memset(b,0x90,motion->proj_motion_size);b[0]=0xe9;
+        if (!rel32(b+1,base+motion->proj_motion+5,(uintptr_t)m) ||
+            !patch_bytes(base+motion->proj_motion,b,motion->proj_motion_size,NULL)) goto fail;
         /* A laser's head advances by its speed the same way, so the same multiply sub-steps
            the beam; the tail follows the head by the game's own maximum-gap rule. */
-        if (relay_used+48>4096) return 0;
+        if (motion->proj_laser_growth_size<5 || motion->proj_laser_growth_size>sizeof b || relay_used+48>4096) goto fail;
         unsigned char* l=relay_page+relay_used;relay_used+=48;k=0;
-        memcpy(l+k,(const void*)(base+game->proj_laser_growth),8);k+=8;  /* movss xmm1,[rbx+speed] */
+        memcpy(l+k,(const void*)(base+motion->proj_laser_growth),8);k+=8;  /* movss xmm1,[rbx+speed] */
         l[k]=0xf3;l[k+1]=0x0f;l[k+2]=0x59;l[k+3]=0x0d;                   /* mulss xmm1,[rip+dt]    */
-        if (!rel32(l+k+4,(uintptr_t)(l+k+8),(uintptr_t)proj_dt)) return 0;
+        if (!rel32(l+k+4,(uintptr_t)(l+k+8),(uintptr_t)proj_dt)) goto fail;
         k+=8;
-        memcpy(l+k,(const void*)(base+game->proj_laser_growth+8),4);k+=4;/* addss xmm1,[rbx]       */
+        memcpy(l+k,(const void*)(base+motion->proj_laser_growth+8),4);k+=4;/* addss xmm1,[rbx]       */
         l[k]=0xe9;
-        if (!rel32(l+k+1,(uintptr_t)(l+k+5),base+game->proj_laser_growth_resume)) return 0;
+        if (!rel32(l+k+1,(uintptr_t)(l+k+5),base+motion->proj_laser_growth_resume)) goto fail;
         k+=5;
-        memset(b,0x90,game->proj_laser_growth_size);b[0]=0xe9;
-        if (!rel32(b+1,base+game->proj_laser_growth+5,(uintptr_t)l) ||
-            !patch_bytes(base+game->proj_laser_growth,b,game->proj_laser_growth_size,NULL)) return 0;
+        memset(b,0x90,motion->proj_laser_growth_size);b[0]=0xe9;
+        if (!rel32(b+1,base+motion->proj_laser_growth+5,(uintptr_t)l) ||
+            !patch_bytes(base+motion->proj_laser_growth,b,motion->proj_laser_growth_size,NULL)) goto fail;
+        /* Laser graze flag (`sete al; mov [rsp+0x28],al` right before `CheckLaserHit`).
+           `sete al` must run BEFORE testing `proj_minor` so ZF from `cmp [rbx-8],eax` is
+           captured before `cmp` clobbers EFLAGS; on minor passes `al` is cleared to 0 so
+           laser graze stays at 60 Hz while lethal hit detection stays sub-stepped. */
+        if (motion->proj_laser_graze) {
+            if (motion->proj_laser_graze_size<5 || motion->proj_laser_graze_size>sizeof b ||
+                relay_used+48>4096) goto fail;
+            unsigned char* lg=relay_page+relay_used;relay_used+=48;k=0;
+            const unsigned char* site=(const unsigned char*)(base+motion->proj_laser_graze);
+            memcpy(lg+k,site,3);k+=3;                                       /* sete al */
+            lg[k]=0x80;lg[k+1]=0x3d;lg[k+6]=0x00;                           /* cmp byte [rip+minor],0 */
+            if (!rel32(lg+k+2,(uintptr_t)(lg+k+7),(uintptr_t)proj_minor)) goto fail;
+            k+=7;
+            lg[k]=0x74;lg[k+1]=0x02;k+=2;                                   /* je +2 */
+            lg[k]=0x30;lg[k+1]=0xc0;k+=2;                                   /* xor al,al */
+            memcpy(lg+k,site+3,motion->proj_laser_graze_size-3);            /* mov [rsp+0x28],al */
+            k+=motion->proj_laser_graze_size-3;
+            lg[k]=0xe9;                                                     /* jmp resume */
+            if (!rel32(lg+k+1,(uintptr_t)(lg+k+5),base+motion->proj_laser_graze_resume)) goto fail;
+            k+=5;
+            memset(b,0x90,motion->proj_laser_graze_size);b[0]=0xe9;
+            if (!rel32(b+1,base+motion->proj_laser_graze+5,(uintptr_t)lg) ||
+                !patch_bytes(base+motion->proj_laser_graze,b,motion->proj_laser_graze_size,NULL)) goto fail;
+        }
         /* The items the callback updates before any bullet: a whole call redirected rather
            than a block relocated, because nothing of it is wanted on a sub-step pass. */
-        if (game->item_call && !queue_call(game->item_call,item_update)) return 0;
+        if (motion->item_call && !queue_call(motion->item_call,item_updates[variant])) goto fail;
         /* The bullet sprite VM step at the tail of the loop, redirected the same way and for
            the same reason: nothing of it belongs on a sub-step pass. */
-        if (game->proj_sprite_call && !queue_call(game->proj_sprite_call,sprite_vm_step)) return 0;
+        if (motion->proj_sprite_call && !queue_call(motion->proj_sprite_call,sprite_vm_steps[variant])) goto fail;
     }
     /* The draw runner's per-node dispatch: record the node, run the callback, forget it. A
        leaf that pushes nothing, so the callback sees the stack it always saw; and `mov` sets
        no flags, so the `cmp eax,2` that follows still reads the callback's return value. */
     if (game->draw_dispatch) {
         draw_node=(const unsigned char**)(data_page+24); *draw_node=NULL;
-        if (relay_used+64>4096) return 0;
+        if (game->draw_dispatch_size<5 || game->draw_dispatch_size>sizeof b || relay_used+64>4096) goto fail;
         unsigned char* d=relay_page+relay_used;relay_used+=64;size_t k=0;
         d[k]=0x48;d[k+1]=0x89;d[k+2]=game->draw_node_modrm?game->draw_node_modrm:0x1d;   /* mov [rip+draw_node],rbx (or rdi) */
-        if (!rel32(d+k+3,(uintptr_t)(d+k+7),(uintptr_t)draw_node)) return 0;
+        if (!rel32(d+k+3,(uintptr_t)(d+k+7),(uintptr_t)draw_node)) goto fail;
         k+=7;
         memcpy(d+k,(const void*)(base+game->draw_dispatch),game->draw_dispatch_size);
         k+=game->draw_dispatch_size;
         d[k]=0x48;d[k+1]=0xc7;d[k+2]=0x05;                      /* mov qword [rip+draw_node],0 */
         memset(d+k+7,0,4);
-        if (!rel32(d+k+3,(uintptr_t)(d+k+11),(uintptr_t)draw_node)) return 0;
+        if (!rel32(d+k+3,(uintptr_t)(d+k+11),(uintptr_t)draw_node)) goto fail;
         k+=11;
         d[k]=0xe9;
-        if (!rel32(d+k+1,(uintptr_t)(d+k+5),base+game->draw_dispatch_resume)) return 0;
+        if (!rel32(d+k+1,(uintptr_t)(d+k+5),base+game->draw_dispatch_resume)) goto fail;
         k+=5;
         memset(b,0x90,game->draw_dispatch_size);b[0]=0xe9;
         if (!rel32(b+1,base+game->draw_dispatch+5,(uintptr_t)d) ||
-            !patch_bytes(base+game->draw_dispatch,b,game->draw_dispatch_size,NULL)) return 0;
+            !patch_bytes(base+game->draw_dispatch,b,game->draw_dispatch_size,NULL)) goto fail;
     }
-    if (game->player_motion && relay_used+64<=4096) {
+    /* Each relocated player site marks the mode whose native update really moved. */
+    for (size_t variant=0;variant<FIXED_MOTION_VARIANTS;++variant) {
+        const struct FixedMotion* motion=&game->motion[variant];
+        if (!motion->player_motion) continue;
+        if (motion->player_motion_size<5 || motion->player_motion_size>sizeof b || relay_used+64>4096) goto fail;
         /* These two are written every frame, so they belong on the page that stays writable. */
         player_factor=(float*)data_page;*player_factor=1.0f;
-        player_ran=data_page+4;*player_ran=0;
-        const unsigned char* site=(const unsigned char*)(base+game->player_motion);
+        player_ran[variant]=data_page+4+variant;*player_ran[variant]=0;
+        const unsigned char* site=(const unsigned char*)(base+motion->player_motion);
         unsigned char* q=relay_page+relay_used;relay_used+=64;size_t k=0;
         memcpy(q+k,site,8);k+=8;                                        /* mulss xmm6,[rdi+scale.x] */
         q[k]=0xf3;q[k+1]=0x0f;q[k+2]=0x59;q[k+3]=0x35;                  /* mulss xmm6,[rip+factor]  */
-        if (!rel32(q+k+4,(uintptr_t)(q+k+8),(uintptr_t)player_factor)) return 0;
+        if (!rel32(q+k+4,(uintptr_t)(q+k+8),(uintptr_t)player_factor)) goto fail;
         k+=8;
         memcpy(q+k,site+8,8);k+=8;                                      /* movss [rdi+facing],xmm7  */
         memcpy(q+k,site+16,8);k+=8;                                     /* mulss xmm7,[rdi+scale.y] */
         q[k]=0xf3;q[k+1]=0x0f;q[k+2]=0x59;q[k+3]=0x3d;                  /* mulss xmm7,[rip+factor]  */
-        if (!rel32(q+k+4,(uintptr_t)(q+k+8),(uintptr_t)player_factor)) return 0;
+        if (!rel32(q+k+4,(uintptr_t)(q+k+8),(uintptr_t)player_factor)) goto fail;
         k+=8;
         q[k]=0xc6;q[k+1]=0x05;q[k+6]=1;                                 /* mov byte [rip+ran],1     */
-        if (!rel32(q+k+2,(uintptr_t)(q+k+7),(uintptr_t)player_ran)) return 0;
+        if (!rel32(q+k+2,(uintptr_t)(q+k+7),(uintptr_t)player_ran[variant])) goto fail;
         k+=7;
         q[k]=0xe9;                                                      /* jmp back                 */
-        if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+game->player_motion_resume)) return 0;
-        memset(b,0x90,game->player_motion_size);b[0]=0xe9;
-        if (!rel32(b+1,base+game->player_motion+5,(uintptr_t)q) ||
-            !patch_bytes(base+game->player_motion,b,game->player_motion_size,NULL)) return 0;
+        if (!rel32(q+k+1,(uintptr_t)(q+k+5),base+motion->player_motion_resume)) goto fail;
+        memset(b,0x90,motion->player_motion_size);b[0]=0xe9;
+        if (!rel32(b+1,base+motion->player_motion+5,(uintptr_t)q) ||
+            !patch_bytes(base+motion->player_motion,b,motion->player_motion_size,NULL)) goto fail;
     }
     DWORD old;
     /* Only the code page changes protection; data_page stays PAGE_READWRITE. */
-    if (!VirtualProtect(relay_page,4096,PAGE_EXECUTE_READ,&old)) return 0;
+    if (!VirtualProtect(relay_page,4096,PAGE_EXECUTE_READ,&old)) goto fail;
     FlushInstructionCache(GetCurrentProcess(),relay_page,4096);return 1;
+fail:
+    if (relay_page) {VirtualFree(relay_page,0,MEM_RELEASE);relay_page=NULL;}
+    relay_used=0;data_page=NULL;player_factor=NULL;proj_minor=NULL;proj_dt=NULL;draw_node=NULL;
+    memset(player_ran,0,sizeof player_ran);memset(proj_ran,0,sizeof proj_ran);
+    return 0;
 }
+static int hfr64_ascii_alpha(char c) { return (c>='a' && c<='z') || (c>='A' && c<='Z'); }
+static int hfr64_contains_token_ci(const char* hay, const char* tok) {
+    if (!hay || !tok || !*tok) return 0;
+    size_t tlen=strlen(tok);
+    for (const char* p=hay; *p; ++p) {
+        if (ui_str_starts_ci(p, tok)) {
+            int left_ok=(p==hay) || !hfr64_ascii_alpha(p[-1]);
+            int right_ok=!p[tlen] || !hfr64_ascii_alpha(p[tlen]);
+            if (left_ok && right_ok) return 1;
+        }
+    }
+    return 0;
+}
+static const char* hfr64_cmd_args(const char* cmd) {
+    if (!cmd) return "";
+    const char* p=cmd;
+    while (*p==' ' || *p=='\t') ++p;
+    if (*p=='"') {
+        ++p;
+        while (*p && *p!='"') ++p;
+        if (*p=='"') ++p;
+    } else {
+        while (*p && *p!=' ' && *p!='\t') ++p;
+    }
+    while (*p==' ' || *p=='\t') ++p;
+    return p;
+}
+static wchar_t hfr64_wlower(wchar_t c) { return (c>=L'A' && c<=L'Z') ? (wchar_t)(c-L'A'+L'a') : c; }
+static int hfr64_wstarts_ci(const wchar_t* s, const wchar_t* pre) {
+    while (*pre) { if (!*s || hfr64_wlower(*s)!=hfr64_wlower(*pre)) return 0; ++s; ++pre; }
+    return 1;
+}
+static int hfr64_weq_ci(const wchar_t* a, const wchar_t* b) {
+    while (*a && *b) { if (hfr64_wlower(*a)!=hfr64_wlower(*b)) return 0; ++a; ++b; }
+    return *a==0 && *b==0;
+}
+static int hfr64_wcontains_ci(const wchar_t* hay, const wchar_t* needle) {
+    if (!hay || !needle || !*needle) return 0;
+    for (const wchar_t* p=hay; *p; ++p) if (hfr64_wstarts_ci(p, needle)) return 1;
+    return 0;
+}
+static int hfr64_is_cn_exe_basename_w(const wchar_t* path) {
+    if (!path) return 0;
+    const wchar_t* bn=path;
+    for (const wchar_t* p=path; *p; ++p) if (*p==L'\\' || *p==L'/') bn=p+1;
+    if (!bn[0] || hfr64_wstarts_ci(bn, L"touhou_hfr")) return 0;
+    if (hfr64_wlower(bn[0])==L't' && hfr64_wlower(bn[1])==L'h' &&
+        bn[2]>=L'0' && bn[2]<=L'9' && bn[3]>=L'0' && bn[3]<=L'9') {
+        const wchar_t* suf=bn+4;
+        static const wchar_t* const th_cn_suffixes[]={
+            L"c.exe", L"cn.exe", L"_cn.exe", L"-cn.exe",
+            L"chs.exe", L"_chs.exe", L"-chs.exe",
+            L"cht.exe", L"_cht.exe", L"-cht.exe",
+            L"zh.exe", L"_zh.exe", L"-zh.exe",
+        };
+        for (size_t i=0;i<sizeof th_cn_suffixes/sizeof *th_cn_suffixes;++i)
+            if (hfr64_weq_ci(suf, th_cn_suffixes[i])) return 1;
+    }
+    static const wchar_t* const markers[]={
+        L"_chs", L"-chs", L"_cht", L"-cht", L"_cn", L"-cn", L"_zh", L"-zh",
+        L"zh-hans", L"zh_hans", L"zh-hant", L"zh_hant", L"zh-cn", L"zh_cn", L"zh-tw", L"zh_tw", L"lang_zh",
+        L"\u4e2d\u6587", L"\u6c49\u5316", L"\u7b80\u4f53", L"\u7e41\u4f53",
+    };
+    for (size_t i=0;i<sizeof markers/sizeof *markers;++i)
+        if (hfr64_wcontains_ci(bn, markers[i])) return 1;
+    return 0;
+}
+static int hfr64_detect_auto_zh(const char* cmd, const wchar_t* exe_w, int thcrap_loaded) {
+    char env[64];
+    DWORD en=GetEnvironmentVariableA("TOUHOU_HFR_LANG", env, (DWORD)sizeof env);
+    if (en>0 && en<sizeof env) {
+        const char* p=env;
+        while (*p==' ' || *p=='\t') ++p;
+        if (ui_str_starts_ci(p, "zh") || ui_str_starts_ci(p, "cn")) return 1;
+        if (ui_str_starts_ci(p, "en")) return 0;
+    }
+    if (cmd) {
+        static const char* const cmd_markers[]={
+            "--hfr-zh-hans", "zh-hans", "zh_hans", "zh-hant", "zh_hant",
+            "zh-cn", "zh_cn", "zh-tw", "zh_tw", "lang_zh",
+        };
+        for (size_t i=0;i<sizeof cmd_markers/sizeof *cmd_markers;++i)
+            if (ui_str_contains_ci(cmd, cmd_markers[i])) return 1;
+        if (thcrap_loaded) {
+            const char* args=hfr64_cmd_args(cmd);
+            static const char* const toks[]={ "zh", "cn", "chs", "cht" };
+            for (size_t i=0;i<sizeof toks/sizeof *toks;++i)
+                if (hfr64_contains_token_ci(args, toks[i])) return 1;
+        }
+    }
+    if (exe_w && hfr64_is_cn_exe_basename_w(exe_w)) return 1;
+    if (thcrap_loaded && exe_w) {
+        char exe_a[MAX_PATH];
+        int n=WideCharToMultiByte(CP_UTF8, 0, exe_w, -1, exe_a, (int)sizeof exe_a, NULL, NULL);
+        if (n>0) {
+            const char* bn=exe_a;
+            for (const char* p=exe_a; *p; ++p) if (*p=='\\' || *p=='/') bn=p+1;
+            static const char* const toks[]={ "zh", "cn", "chs", "cht" };
+            for (size_t i=0;i<sizeof toks/sizeof *toks;++i)
+                if (hfr64_contains_token_ci(bn, toks[i])) return 1;
+        }
+    }
+    return 0;
+}
+static int hfr64_detect_auto_zh_live(void) {
+    wchar_t exe_w[MAX_PATH];
+    DWORD wn=GetModuleFileNameW(NULL, exe_w, (DWORD)MAX_PATH);
+    int thcrap=GetModuleHandleA("thcrap.dll")!=NULL || GetModuleHandleA("thcrap_d.dll")!=NULL;
+    if (hfr64_detect_auto_zh(GetCommandLineA(), (wn>0 && wn<MAX_PATH) ? exe_w : NULL, thcrap)) return 1;
+    char env[64];
+    DWORD en=GetEnvironmentVariableA("TOUHOU_HFR_LANG", env, (DWORD)sizeof env);
+    if (en>0 && en<sizeof env) {
+        const char* p=env;
+        while (*p==' ' || *p=='\t') ++p;
+        if (ui_str_starts_ci(p, "en")) return 0;
+    }
+    return ui_detect_auto_zh();
+}
+
 __declspec(dllexport) DWORD WINAPI hfr_start(void* unused) {
     (void)unused;
     static LONG started;
     if (InterlockedCompareExchange(&started,1,0)) return 0;
-    char path[MAX_PATH];
+    char path[MAX_PATH], logpath[MAX_PATH];
     DWORD path_length=GetModuleFileNameA(module,ini,sizeof ini);
     if (!path_length || path_length>=sizeof ini) return 0;
-    char* slash=strrchr(ini,'\\');if (!slash) return 0;
-    strcpy(slash+1,"touhou_hfr.log");logfile=fopen(ini,"w");
+    char* slash=strrchr(ini,'\\');
+    if (!slash || (size_t)(slash+1-ini)+sizeof("touhou_hfr.log")>sizeof ini) return 0;
     strcpy(slash+1,"touhou_hfr.ini");
+    if (GetPrivateProfileIntA("hfr","log",1,ini)!=0) {
+        memcpy(logpath,ini,(size_t)(slash+1-ini));
+        strcpy(logpath+(slash+1-ini),"touhou_hfr.log");
+        logfile=fopen(logpath,"w");
+    }
     LOG("Touhou HFR x64 fixed-clock prototype");
     DWORD exe_length=GetModuleFileNameA(NULL,path,sizeof path);
     if (!exe_length || exe_length>=sizeof path || !(game=fixed_identify_file(path))) {
@@ -754,18 +1063,19 @@ __declspec(dllexport) DWORD WINAPI hfr_start(void* unused) {
     speed_keys[1]=GetPrivateProfileIntA("video","speed_faster_key",VK_PRIOR,ini)&0xff;
     speed_keys[2]=GetPrivateProfileIntA("video","speed_reset_key",VK_END,ini)&0xff;
     speed_keys_on=GetPrivateProfileIntA("video","speed_keys",1,ini)!=0;
+    {
+        char lang_buf[32];
+        GetPrivateProfileStringA("video","language","auto",lang_buf,sizeof lang_buf,ini);
+        ui_language=ui_parse_language(lang_buf);
+        ui_auto_zh=hfr64_detect_auto_zh_live();
+        LOG("language=%s (zh=%d)",ui_language_ini_name(ui_language),ui_effective_zh());
+    }
     LARGE_INTEGER q;QueryPerformanceFrequency(&q);frequency=(double)q.QuadPart;
     timer=CreateWaitableTimerExW(NULL,NULL,2,TIMER_ALL_ACCESS);
     if (!timer) timer=CreateWaitableTimerW(NULL,FALSE,NULL);
     set_rate();
     if (!prepare_patches()) {LOG("Code patch preparation failed");return 0;}
-    if (MH_Initialize()!=MH_OK ||
-        MH_CreateHook((void*)(base+game->sprite_draw),sprite_draw,(void**)&sprite_original)!=MH_OK ||
-        MH_CreateHook((void*)(base+game->sprite_draw_rotated),rotated_draw,(void**)&rotated_original)!=MH_OK ||
-        (game->sprite_draw_menu &&
-         MH_CreateHook((void*)(base+game->sprite_draw_menu),menu_draw,(void**)&menu_sprite_original)!=MH_OK) ||
-        MH_CreateHook((void*)(base+game->vm_start[0]),vm_start_0,(void**)&vm_start_original[0])!=MH_OK ||
-        MH_CreateHook((void*)(base+game->vm_start[1]),vm_start_1,(void**)&vm_start_original[1])!=MH_OK ||
+    if (MH_Initialize()!=MH_OK || !create_vm_hooks() ||
         MH_QueueEnableHook(MH_ALL_HOOKS)!=MH_OK || MH_ApplyQueued()!=MH_OK) {
         LOG("Sprite hook installation failed");MH_Uninitialize();return 0;
     }
@@ -787,16 +1097,27 @@ static SHORT WINAPI hook_GetAsyncKeyState(int vk) {
 }
 static void** import_slot64(const char* dll,const char* func) {
     uint8_t* b=(uint8_t*)base;
-    IMAGE_NT_HEADERS64* nt=(void*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
+    IMAGE_DOS_HEADER* dos=(void*)b;
+    if (!b || dos->e_magic!=IMAGE_DOS_SIGNATURE || dos->e_lfanew<=0) return NULL;
+    IMAGE_NT_HEADERS64* nt=(void*)(b+dos->e_lfanew);
+    if (nt->Signature!=IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC) return NULL;
+    DWORD img=nt->OptionalHeader.SizeOfImage;
     IMAGE_DATA_DIRECTORY dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return NULL;
-    for (IMAGE_IMPORT_DESCRIPTOR* imp=(void*)(b+dir.VirtualAddress);imp->Name;imp++) {
-        if (_stricmp((const char*)(b+imp->Name),dll) || !imp->OriginalFirstThunk) continue;
+    if (!dir.VirtualAddress || dir.VirtualAddress>=img || dir.Size>img-dir.VirtualAddress) return NULL;
+    for (size_t off=0; off+sizeof(IMAGE_IMPORT_DESCRIPTOR)<=dir.Size; off+=sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+        IMAGE_IMPORT_DESCRIPTOR* imp=(void*)(b+dir.VirtualAddress+off);
+        if (!imp->Name) break;
+        if (imp->Name>=img || _stricmp((const char*)(b+imp->Name),dll)) continue;
+        if (!imp->OriginalFirstThunk || !imp->FirstThunk || imp->OriginalFirstThunk>=img || imp->FirstThunk>=img) continue;
         IMAGE_THUNK_DATA64* thunk=(void*)(b+imp->FirstThunk);
         IMAGE_THUNK_DATA64* name=(void*)(b+imp->OriginalFirstThunk);
-        for (;name->u1.AddressOfData;thunk++,name++) {
-            if (name->u1.Ordinal&IMAGE_ORDINAL_FLAG64) continue;
-            if (!strcmp((const char*)((IMAGE_IMPORT_BY_NAME*)(b+name->u1.AddressOfData))->Name,func)) return (void**)&thunk->u1.Function;
+        size_t lim1=(img-imp->OriginalFirstThunk)/sizeof *name, lim2=(img-imp->FirstThunk)/sizeof *thunk;
+        size_t lim=lim1<lim2?lim1:lim2;
+        for (size_t i=0; i<lim && name[i].u1.AddressOfData; ++i) {
+            ULONGLONG rva=name[i].u1.AddressOfData;
+            if (rva&IMAGE_ORDINAL_FLAG64) continue;
+            if (rva+sizeof(WORD)>=img) continue;
+            if (!strcmp((const char*)((IMAGE_IMPORT_BY_NAME*)(b+rva))->Name,func)) return (void**)&thunk[i].u1.Function;
         }
     }
     return NULL;
@@ -804,8 +1125,9 @@ static void** import_slot64(const char* dll,const char* func) {
 static void hook_keyboard_import(void) {
     void** slot=import_slot64("user32.dll","GetAsyncKeyState");
     DWORD old;
-    if (!slot || !*slot || !VirtualProtect(slot,sizeof *slot,PAGE_READWRITE,&old)) {LOG("menu: GetAsyncKeyState is not imported; typed values also reach the game");return;}
+    if (!slot || !*slot || !VirtualProtect(slot,sizeof *slot,PAGE_EXECUTE_READWRITE,&old)) {LOG("menu: GetAsyncKeyState is not imported; typed values also reach the game");return;}
     orig_GetAsyncKeyState=(SHORT (WINAPI*)(int))*slot;
+    MemoryBarrier();
     *slot=(void*)hook_GetAsyncKeyState;
     VirtualProtect(slot,sizeof *slot,old,&old);
 }

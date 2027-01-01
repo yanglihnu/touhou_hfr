@@ -1,6 +1,39 @@
-param([string]$Compiler='C:\msys64\mingw64\bin\gcc.exe')
+param([string]$Compiler='')
 $ErrorActionPreference='Stop'
-$compilerPath=(Get-Command $Compiler -ErrorAction Stop).Source
+
+function Resolve-MinGW64Compiler([string]$Requested) {
+    if ($Requested) {
+        return (Get-Command $Requested -ErrorAction Stop).Source
+    }
+    foreach ($name in @('x86_64-w64-mingw32-gcc.exe','x86_64-w64-mingw32-gcc')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) { return $cmd.Source }
+    }
+    foreach ($name in @('gcc.exe','gcc')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) {
+            $machine = (& $cmd.Source -dumpmachine 2>$null | Out-String).Trim()
+            if ($machine -match '^x86_64') { return $cmd.Source }
+        }
+    }
+    foreach ($fallback in @('C:\msys64\mingw64\bin\gcc.exe','C:\msys64\ucrt64\bin\gcc.exe')) {
+        if (Test-Path -LiteralPath $fallback -PathType Leaf) { return $fallback }
+    }
+    throw 'No 64-bit x86_64 MinGW-w64 gcc compiler found on PATH or in standard locations (e.g. C:\msys64\mingw64\bin\gcc.exe). Install x86_64-w64-mingw32-gcc or pass -Compiler <path>.'
+}
+
+function Resolve-SiblingCxx([string]$CcPath) {
+    $dir = Split-Path -Parent $CcPath
+    $leaf = Split-Path -Leaf $CcPath
+    $paired = $leaf -replace 'gcc(\.exe)?$', 'g++$1'
+    foreach ($cand in @((Join-Path $dir $paired), (Join-Path $dir 'g++.exe'), (Join-Path $dir 'g++'))) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    throw "Matching C++ compiler (g++) not found next to $CcPath."
+}
+
+$compilerPath = Resolve-MinGW64Compiler $Compiler
+$cxxPath = Resolve-SiblingCxx $compilerPath
 $savedPath=$env:PATH
 $env:PATH="$(Split-Path -Parent $compilerPath);$savedPath"
 Push-Location $PSScriptRoot
@@ -15,7 +48,6 @@ try {
         if($LASTEXITCODE){throw "x64 compilation failed: $source"}
         $objects += $object
     }
-    $cxxPath=Join-Path (Split-Path -Parent $compilerPath) 'g++.exe'
     $menuSources=@('third_party/imgui/imgui.cpp','third_party/imgui/imgui_draw.cpp',
         'third_party/imgui/imgui_tables.cpp','third_party/imgui/imgui_widgets.cpp',
         'third_party/imgui/backends/imgui_impl_dx11.cpp','third_party/imgui/backends/imgui_impl_win32.cpp',

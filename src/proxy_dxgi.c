@@ -92,7 +92,7 @@ static HRESULT WINAPI proxy_absent(void) { return 0x80004001L; }
 DXGI_EXPORTS(DECLARE_SLOT)
 
 #define DECLARE_STUB(name) \
-    __asm__(".globl " #name "\n" #name ": jmp *real_" #name "(%rip)\n");
+    __asm__(".text\n.globl " #name "\n" #name ": jmp *real_" #name "(%rip)\n");
 DXGI_EXPORTS(DECLARE_STUB)
 
 /* The three factory entry points are written out rather than generated: they are where the
@@ -138,27 +138,27 @@ static void load_real(HINSTANCE self) {
    it while initialising Direct3D, on its own main thread, with nothing else running yet. */
 typedef DWORD (WINAPI *StartFn)(void*);
 static void disarm_factory_lookup(void);
-static void start_runtime(void) {
+static INIT_ONCE runtime_init_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK start_runtime_once(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once; (void)param; (void)ctx;
     disarm_factory_lookup();
-    static LONG once;
-    if (InterlockedCompareExchange(&once, 1, 0)) return;
     char path[MAX_PATH];
     HMODULE self;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            (LPCSTR)&start_runtime, &self)) {
-        proxy_trace("runtime start: GetModuleHandleEx failed: error=%lu", GetLastError()); return;
+                            (LPCSTR)&start_runtime_once, &self)) {
+        proxy_trace("runtime start: GetModuleHandleEx failed: error=%lu", GetLastError()); return TRUE;
     }
     DWORD n = GetModuleFileNameA(self, path, MAX_PATH);
-    if (!n || n >= MAX_PATH) { proxy_trace("runtime start: GetModuleFileName failed/too long: n=%lu error=%lu", n, GetLastError()); return; }
+    if (!n || n >= MAX_PATH) { proxy_trace("runtime start: GetModuleFileName failed/too long: n=%lu error=%lu", n, GetLastError()); return TRUE; }
     proxy_trace("runtime start: proxy module=%p path=%s", (void*)self, path);
     char* slash = path;
     for (char* p = path; *p; ++p) if (*p == '\\') slash = p;
-    if (slash == path || (size_t)(slash - path) > MAX_PATH - 24) { proxy_trace("runtime start: invalid/too long parent path"); return; }
+    if (slash == path || (size_t)(slash - path) > MAX_PATH - 24) { proxy_trace("runtime start: invalid/too long parent path"); return TRUE; }
     lstrcpyA(slash + 1, "touhou_hfr64.dll");
     proxy_trace("loading runtime: %s", path);
     HMODULE runtime = LoadLibraryA(path);
-    if (!runtime) { proxy_trace("runtime LoadLibrary failed: error=%lu", GetLastError()); return; }
+    if (!runtime) { proxy_trace("runtime LoadLibrary failed: error=%lu", GetLastError()); return TRUE; }
     proxy_trace("runtime loaded: module=%p", (void*)runtime);
     StartFn start = (StartFn)(void*)GetProcAddress(runtime, "hfr_start");
     if (start) {
@@ -166,6 +166,10 @@ static void start_runtime(void) {
         proxy_trace("hfr_start returned %lu (1=installed; otherwise see touhou_hfr.log)", result);
         (void)result;
     } else proxy_trace("runtime has no hfr_start export: error=%lu", GetLastError());
+    return TRUE;
+}
+static void start_runtime(void) {
+    InitOnceExecuteOnce(&runtime_init_once, start_runtime_once, NULL, NULL);
 }
 
 /* The names DxLib asks for. Each starts the runtime once, then calls the real factory --
@@ -252,27 +256,32 @@ static void** find_lookup_slot(void) {
     }
     return NULL;
 }
-static int exchange_lookup(void* expected, void* replacement) {
+static int exchange_lookup(void** slot, void* expected, void* replacement) {
     DWORD old, ignored;
-    if (!VirtualProtect(lookup_slot, sizeof *lookup_slot, PAGE_READWRITE, &old)) return 0;
-    void* found = InterlockedCompareExchangePointer(lookup_slot, replacement, expected);
-    if (!VirtualProtect(lookup_slot, sizeof *lookup_slot, old, &ignored))
+    if (!VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    void* found = InterlockedCompareExchangePointer(slot, replacement, expected);
+    if (!VirtualProtect(slot, sizeof *slot, old, &ignored))
         proxy_trace("factory lookup: could not restore IAT page protection: error=%lu", GetLastError());
     return found == expected;
 }
 static void disarm_factory_lookup(void) {
-    if (lookup_slot && *lookup_slot == (void*)hfr_factory_lookup &&
-        exchange_lookup((void*)hfr_factory_lookup, (void*)previous_lookup))
+    void** slot = (void**)InterlockedExchangePointer((void* volatile*)&lookup_slot, NULL);
+    if (slot && *slot == (void*)hfr_factory_lookup &&
+        exchange_lookup(slot, (void*)hfr_factory_lookup, (void*)previous_lookup))
         proxy_trace("factory lookup import restored");
 }
 static void arm_factory_lookup(void) {
     if (!real_dxgi) return;
-    lookup_slot = find_lookup_slot();
-    if (!lookup_slot || !*lookup_slot) { proxy_trace("factory lookup import not found"); return; }
-    previous_lookup = (LookupFn)*lookup_slot;
-    if (exchange_lookup((void*)previous_lookup, (void*)hfr_factory_lookup))
-        proxy_trace("factory lookup import armed: slot=%p previous=%p", (void*)lookup_slot, (void*)previous_lookup);
-    else { proxy_trace("factory lookup import could not be armed: error=%lu", GetLastError()); lookup_slot = NULL; }
+    void** slot = find_lookup_slot();
+    if (!slot || !*slot) { proxy_trace("factory lookup import not found"); return; }
+    previous_lookup = (LookupFn)*slot;
+    MemoryBarrier();
+    if (exchange_lookup(slot, (void*)previous_lookup, (void*)hfr_factory_lookup)) {
+        InterlockedExchangePointer((void* volatile*)&lookup_slot, (void*)slot);
+        proxy_trace("factory lookup import armed: slot=%p previous=%p", (void*)slot, (void*)previous_lookup);
+    } else {
+        proxy_trace("factory lookup import could not be armed: error=%lu", GetLastError());
+    }
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {

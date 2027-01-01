@@ -48,10 +48,34 @@ static void th10_install_sites(void) {
        metadata off every replay on disk when the list was built, and puts a message box up for
        any the runtime does not recognise -- which is what took TH14 down when the same mistake
        was made there. 0x429257 and 0x42948c are the play sites, modes 1 and 2. */
+    /* Only alive movement uses the per-tick state body. Advance the life-state timer only
+       on frame boundaries across all states (0..4) so state 4 deathbomb windows, invuln
+       blink cadence, death drops and the native 0x42863e hit-test guard all count exact
+       logical frames without sub-tick drift or slow-motion double-hits. */
+    gate_player_state(0x42574a, 0x425d72);
+    gate_player_state_timer_all(0x426194, 0x4261f2);
+    gate_player_death_effect(0x425aa9, 0x425b9d);
+    /* Invuln blink reads state_timer before its tick; hold sprite tint flag across minor ticks. */
+    STUB_BEGIN();
+    E_not_major();
+    { uint8_t* j = g_p; E(0x75, 0);                 /* major: run native blink test */
+      E(0x8b, 0x85); E32(0x370); EJMP(0x425ef1);    /* minor: keep [ebp+0x370] unchanged */
+      j[1] = (uint8_t)(g_p - (j + 2)); }
+    ECOPY(0x425eb5, 6); EJMP(0x425ebb); site_hook(0x425eb5, 6);
+    /* Bullet state 2->1 spawn promotion runs on boundary ticks only (D6). */
+    gate_block(0x40636c, 7, 0x40651b, 0, -1);
+    /* Timer::add (0x44bf40) scaled-path ftol (0x44bf8d, D5): ceil(f - 0.001f) on negative
+       delta when sub-stepped so countdown timers (e.g. bullet offscreen 0x8000) do not
+       truncate to 0 nearly a full frame early. */
+    site_call(0x44bf8d, emit_ftol_countdown_ceil(0x463b2c, 8));
     /* Integer counters use the object's own timer. */
-    gate_block(0x406584,5,0x4065a0,R_EBP,0x3f8);
-    gate_block(0x425aa9,7,0x425b9d,R_EBP,0x474);
-    gate_block(0x426285,5,0x4262b4,R_EBP,0x474);
+    gate_block(0x406584, 5, 0x4065a0, R_EBP, 0x3f8);
+    /* Because state_timer holds prev != cur across minor ticks, 0x426285 requires both
+       a boundary tick and an integer step (preserving ECL slow-motion cadence). */
+    STUB_BEGIN(); E(0x9c);
+    E_not_major(); E(0x75, 0x06, 0x9d); EJMP(0x4262b4);
+    E_timer_unchanged(R_EBP, 0x474, 0x478); E(0x75, 0x06, 0x9d); EJMP(0x4262b4);
+    E(0x9d); ECOPY(0x426285, 5); EJMP(0x42628a); site_hook(0x426285, 5);
     /* Option history, easing and callbacks are measured in original frames. */
     gate_block(0x425520,6,0x4256de,0,-1);
     gate_block(0x4251c1,7,0x4251c8,0,-1);
@@ -83,24 +107,103 @@ static void th10_install_sites(void) {
     STUB_BEGIN();E(0xd9,0x47,0xe0);emit_factor();E(0xd8,0x03,0xd9,0x1b);
     E(0xd9,0x47,0xe8);emit_factor();E(0xd8,0x47,0xe4,0xd9,0x5f,0xe4);
     EJMP(0x425dde);site_hook(0x425dce,16);
-    /* Enemy hit test (0x428630) opens with the stock double-hit guard, "player state timer
-       unchanged since last frame -> no damage" (cmp eax,[ebp+0x474] against the integer timer
-       just loaded from +0x478). Sub-stepped, the integer timer advances on the last minor tick
-       of a frame, so on the boundary tick -- the only tick the 60 Hz enemy code runs this test --
-       it always reads unchanged, and no shot ever lands. Compare the float timer around the
-       last Player update instead, as TH11 and TH12 do; the flags feed the game's own jne. */
-    STUB_BEGIN(); E(0x50,0xa1); E32((uint32_t)(uintptr_t)&g_ptf_prev);
-    E(0x3b,0x05); E32((uint32_t)(uintptr_t)&g_ptf_cur); E(0x58);
-    EJMP(0x428644); site_hook(0x42863e,6);
-    /* Shot-cycle and ANM wait corrections subtract constants, not rates. */
+    /* Damage-volume countdown (e.g. Marisa C explosion): tick by g_logical on boundary ticks
+       only so short durations do not truncate to 0 and expire on minor ticks. */
+    STUB_BEGIN();
+    E_not_major(); EJCC(0x84, 0x425e31);            /* minor: keep dmgvol timer & active bit */
+    E(0x8b, 0x4f, 0x24, 0x89, 0x4f, 0x20);          /* mov ecx,[edi+0x24]; mov [edi+0x20],ecx */
+    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);  /* mov ecx,&g_logical */
+    EJMP(0x425de7); site_hook(0x425dde, 9);
+    /* Firing driver (0x4281d0, eax = player): run only on frame boundaries with game speed
+       temporarily set to g_logical so shot-cycle tick and -15 rewind both step in whole
+       logical frames without sub-tick cadence drift. */
+    uint8_t* fire_wrap = g_p;
+    E_not_major();
+    E(0x75, 0x03, 0x31, 0xc0, 0xc3);                /* minor: xor eax,eax; ret */
+    E(0xff, 0x35); E32(0x476f78);                   /* push dword [0x476f78] */
+    E(0x50);                                        /* push eax (player) */
+    E(0xa1); E32((uint32_t)(uintptr_t)&g_logical);  /* mov eax,[g_logical] */
+    E(0xa3); E32(0x476f78);                         /* mov [0x476f78],eax */
+    E(0x58);                                        /* pop eax (player) */
+    ECALL(0x4281d0);                                /* call fire_bullets */
+    E(0x8f, 0x05); E32(0x476f78);                   /* pop dword [0x476f78] */
+    E(0xc3);                                        /* ret */
+    site_call(0x4262c7, fire_wrap);
+    /* Shot timer (used by Marisa B laser modulo-4 hit test 0x4287bb and Reimu homing):
+       tick by g_logical on boundary ticks only, leaving prev/cur intact across minor ticks. */
+    STUB_BEGIN();
+    E_not_major(); EJCC(0x84, 0x4285c3);            /* minor: skip shot timer tick */
+    E(0x8b, 0x44, 0x24, 0x10);                      /* mov eax,[esp+0x10] */
+    E(0x8b, 0x57, 0xe4);                            /* mov edx,[edi-0x1c] */
+    E(0x89, 0x10);                                  /* mov [eax],edx */
+    E(0xb9); E32((uint32_t)(uintptr_t)&g_logical);  /* mov ecx,&g_logical */
+    EJMP(0x428583); site_hook(0x428577, 12);
+    /* Reimu homing callback (0x428b10, edx = shot): turns and accelerates by a fixed step per
+       call; run once per logical frame (boundary tick with shot timer changed). */
+    STUB_BEGIN(); E(0x9c);
+    E_not_major(); E(0x75, 0x04, 0x9d, 0x31, 0xc0, 0xc3);
+    E_timer_unchanged(R_EDX, 0, 4); E(0x75, 0x04, 0x9d, 0x31, 0xc0, 0xc3);
+    E(0x9d); ECOPY(0x428b10, 8); EJMP(0x428b18); site_hook(0x428b10, 8);
+    /* ANM wait offsets and bullet ex_wrap_x/y wrap counts subtract constants, not rates. */
     uint8_t* constant=g_p;
     E(0x8b,0x46,0x04,0x89,0x06,0xd9,0x44,0x24,0x04,0xd8,0x0d);E32((uintptr_t)&g_logical);
     E(0xd8,0x46,0x08,0xd9,0x56,0x08);ECALL(0x463b2c);
     E(0x89,0x46,0x04,0xc2,0x04,0x00);
-    site_call(0x428243,constant);site_call(0x440e3d,constant);
+    site_call(0x407e02,constant);site_call(0x407eba,constant);site_call(0x440e3d,constant);
     stub_end();
     LOG("TH10 site patches installed (%u bytes of stubs); >65 FPS clock-reset watchdog disabled",(unsigned)g_stub_used);
 }
+
+/* Native placement at 0x40e383 updates 8 VM ids at enemy+0x10fc via 0x449350/0x4492f0,
+   writing entity_pos at vm+0x340 and direct children of root VMs (vm+0x18 == 0, list +0x14). */
+static void th10_queue_vm_with_children(uint8_t* am, int id, const float delta[3]) {
+    if (!id) return;
+    uint8_t* vm = (uint8_t*)anm_get_vm(am, id);
+    if (!vm) return;
+    queue_sprite_offset(vm, 0x340, delta);
+    if (*(const int*)(vm + 0x18) != 0) return;
+    for (uint32_t* child = *(uint32_t**)(vm + 0x14); child; child = (uint32_t*)child[1])
+        queue_sprite_offset((uint8_t*)child[0], 0x340, delta);
+}
+
+static void th10_queue_enemy_sprites(uint8_t* enemy, uint8_t* am, const float delta[3]) {
+    const int* ids = (const int*)(enemy + 0x10fc);
+    for (int i = 0; i < 8; ++i) th10_queue_vm_with_children(am, ids[i], delta);
+}
+
+/* Four options of 0x98 at player+0x32a0 (active +0x00, centipixel XY +0x3c, two VM ids +0x68).
+   0x425520 is gated to boundary ticks, so interpolate their sprites across sub-ticks. */
+static struct { int32_t last[2], prev[2]; uint64_t seen; } th10_opt[4];
+static void th10_queue_option_sprites(uint8_t* am, float alpha, int capture) {
+    uint8_t* player = g_game->addr.player ? *(uint8_t**)g_game->addr.player : NULL;
+    if (!player) return;
+    for (int i = 0; i < 4; ++i) {
+        const uint8_t* option = player + 0x32a0 + i * 0x98;
+        if (!*(const uint32_t*)option) { th10_opt[i].seen = 0; continue; }
+        if (capture || th10_opt[i].seen != g_sprite_frame) {
+            const int32_t* pos = (const int32_t*)(option + 0x3c);
+            int continuous = capture && th10_opt[i].seen && th10_opt[i].seen == g_sprite_frame - 1;
+            memcpy(th10_opt[i].prev, continuous ? th10_opt[i].last : pos, sizeof th10_opt[i].prev);
+            memcpy(th10_opt[i].last, pos, sizeof th10_opt[i].last);
+            th10_opt[i].seen = g_sprite_frame;
+        }
+        if (fabsf(alpha - 1.0f) < 1e-6f) continue;
+        float dx = (float)((int64_t)th10_opt[i].last[0] - th10_opt[i].prev[0]);
+        float dy = (float)((int64_t)th10_opt[i].last[1] - th10_opt[i].prev[1]);
+        if ((dx == 0.0f && dy == 0.0f) || fabsf(dx) > 4800.0f || fabsf(dy) > 4800.0f) continue;
+        float scale = (alpha - 1.0f) * 0.01f;
+        const float delta[3] = { dx * scale, dy * scale, 0.0f };
+        const int* ids = (const int*)(option + 0x68);
+        th10_queue_vm_with_children(am, ids[0], delta);
+        th10_queue_vm_with_children(am, ids[1], delta);
+    }
+}
+
+/* AnmManager sprite quad builders (0x4426fc and 0x442b5c) round all four corners via frndint. */
+static const uintptr_t th10_sprite_round_sites[] = {
+    0x442702, 0x442710, 0x44271e, 0x44272c,
+    0x442b62, 0x442b70, 0x442b7e, 0x442b8c,
+};
 static const struct node_class th10_classes[] = {
     {0x406770,MODE_SUB,"BulletManager"}, {0x426500,MODE_SUB,"Player"},
     {0x405840,MODE_FRAME,"Bomb"}, {0x41ba00,MODE_SUB,"ItemManager"},
@@ -147,14 +250,18 @@ static const struct GameProfile th10_profile = {
     .layout={
         .replay_stage=0x1d0,.replay_frame=0x1c8,.replay_stages=0x1c,
         .player_timer=0x47c,.gm_pause_flags=0x58,
+        .enemy_list=0x58,.enemy_flags=0x2480,.enemy_position=0x1068,.enemy_skip_mask=0x20000,
         .input_size=0x6a,.input_width=2,.focus_mask=4,
     },
     .speed_sites=th10_speed_sites,.speed_site_count=sizeof th10_speed_sites/sizeof *th10_speed_sites,
     .classes=th10_classes,.class_count=sizeof th10_classes/sizeof *th10_classes,
     .runner_arg=RUNNER_ARG_STACK,.mask_minor_player_edges=1,.d3dx="d3dx9_31.dll",
+    .sprite_round_sites=th10_sprite_round_sites,.sprite_round_count=sizeof th10_sprite_round_sites/sizeof *th10_sprite_round_sites,
     .draw = { .dispatch = 0x449da3, .dispatch_len = 6, .node_reg = R_ESI, .prio_off = 0, .flush_fn = 0x442f50, .flush_reg = R_ESI, .flush_this = 0x491c10, .world_prio = 11, .rules = th10_dim_rules, .rule_count = sizeof th10_dim_rules / sizeof *th10_dim_rules, .special_name = NULL,
               .vm_draw = 0x4451c0, .vm_draw_len = 6, .vm_reg = R_EAX, .vm_anm_off = 0x308, .vm_layer_off = 0x20, .vm_script_off = 0x38a },
     .install_sites=th10_install_sites,
+    .queue_enemy_sprites=th10_queue_enemy_sprites,
+    .queue_option_sprites=th10_queue_option_sprites,
     .provisional=0, /* validated: full patch plan in the harness, and a live run under Wine
                        that boots, plays gameplay at 240 Hz with 0 repeated frames, records and
                        replays HFR replays with per-tick input, borderless + resize + filters */

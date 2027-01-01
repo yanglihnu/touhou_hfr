@@ -7,6 +7,12 @@ PFN_D3DXAssembleShader D3DXAssembleShader = nullptr;
 PFN_D3DXDisassembleShader D3DXDisassembleShader = nullptr;
 PFN_D3DXLoadSurfaceFromSurface D3DXLoadSurfaceFromSurface = nullptr;
 
+extern "C" void WINAPI hfr_bridge_set_d3dx_load(PFN_D3DXLoadSurfaceFromSurface fn);
+extern "C" HRESULT WINAPI hfr_bridge_d3dx_load_surface(
+    LPDIRECT3DSURFACE9 pDestSurface, const PALETTEENTRY* pDestPalette, const RECT* pDestRect,
+    LPDIRECT3DSURFACE9 pSrcSurface, const PALETTEENTRY* pSrcPalette, const RECT* pSrcRect,
+    DWORD Filter, D3DCOLOR ColorKey);
+
 extern "C" void* WINAPI hfr_bridge_create8(void* object) {
     auto* d3d = static_cast<IDirect3D9*>(object);
     if (!d3d) return nullptr;
@@ -22,7 +28,9 @@ extern "C" void* WINAPI hfr_bridge_create8(void* object) {
     if (d3dx) {
         D3DXAssembleShader = reinterpret_cast<PFN_D3DXAssembleShader>(GetProcAddress(d3dx, "D3DXAssembleShader"));
         D3DXDisassembleShader = reinterpret_cast<PFN_D3DXDisassembleShader>(GetProcAddress(d3dx, "D3DXDisassembleShader"));
-        D3DXLoadSurfaceFromSurface = reinterpret_cast<PFN_D3DXLoadSurfaceFromSurface>(GetProcAddress(d3dx, "D3DXLoadSurfaceFromSurface"));
+        auto real_load = reinterpret_cast<PFN_D3DXLoadSurfaceFromSurface>(GetProcAddress(d3dx, "D3DXLoadSurfaceFromSurface"));
+        hfr_bridge_set_d3dx_load(real_load);
+        D3DXLoadSurfaceFromSurface = real_load ? hfr_bridge_d3dx_load_surface : nullptr;
     }
     return new Direct3D8(d3d);
 }

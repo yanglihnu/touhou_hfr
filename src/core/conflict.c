@@ -144,10 +144,16 @@ static int conflict_found(int installed) {
    turns up here is harmless, and translation patches such as thcrap share the executable
    with this one quite happily -- but "what else is in there" is the first question every
    report raises, and the log is the only thing anyone can send. One line, once. */
+static int mod_in_dir(const char* path, const char* dir, UINT len) {
+    if (!len) return 0;
+    if (dir[len - 1] == '\\' || dir[len - 1] == '/') return _strnicmp(path, dir, len) == 0;
+    return _strnicmp(path, dir, len) == 0 && (path[len] == '\\' || path[len] == '/');
+}
 static void log_modules(void) {
-    char sysdir[MAX_PATH];
+    char sysdir[MAX_PATH] = "", wowdir[MAX_PATH] = "";
     UINT n = GetSystemDirectoryA(sysdir, sizeof sysdir);
-    if (!n || n >= sizeof sysdir) return;
+    UINT wn = GetSystemWow64DirectoryA(wowdir, sizeof wowdir);
+    if ((!n || n >= sizeof sysdir) && (!wn || wn >= sizeof wowdir)) return;
     HANDLE snap = INVALID_HANDLE_VALUE;
     /* Documented to fail with ERROR_BAD_LENGTH while modules are still loading; retry. */
     for (int try_ = 0; try_ < 8 && snap == INVALID_HANDLE_VALUE; ++try_)
@@ -157,7 +163,8 @@ static void log_modules(void) {
     char line[900]; size_t used = 0; int count = 0;
     line[0] = 0;
     if (Module32First(snap, &me)) do {
-        if (!_strnicmp(me.szExePath, sysdir, n)) continue;      /* Windows' own */
+        if ((n < sizeof sysdir && mod_in_dir(me.szExePath, sysdir, n)) ||
+            (wn < sizeof wowdir && mod_in_dir(me.szExePath, wowdir, wn))) continue;      /* Windows' own */
         int w = snprintf(line + used, sizeof line - used, "%s%s", count ? ", " : "", me.szModule);
         if (w < 0 || (size_t)w >= sizeof line - used) break;
         used += (size_t)w; ++count;

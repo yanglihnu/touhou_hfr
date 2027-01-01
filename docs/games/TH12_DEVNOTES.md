@@ -42,7 +42,7 @@ signatures (`src/games/th12_signatures.h`). Assumes familiarity with x86, Win32 
 | 0x4b4514 | Player (timer +0xa30, gather counter +0xc418, focus +0xc598) |
 | 0x437660 | Player update; 0x4367ca/0x4367dd fixed-point `ftol`; 0x439ed0 shot-vs-enemy test |
 | 0x464db0 | MotionState::step (pos += vel at 0x464dbc) |
-| 0x4b43dc | EnemyManager (list +0x68); enemy: vm ids +0x1120, offsets +0x1168, parents +0x1220, pos +0x1074, flags +0x26f8 |
+| 0x4b43dc | EnemyManager (list +0x68); enemy: vm ids +0x1120, offsets +0x1160, parents +0x1220, pos +0x1074, flags +0x26f8 |
 | 0x467170 / 0x4154d0 | ECL VM core / th12 instruction switch (ins_447 store at 0x4193e4) |
 | 0x40a1f0 | BulletManager update; bullet stride 0x9f8, timer +0x4e4 |
 | 0x427380 | ItemManager update; 0x4a3fb8 = 0.2 (double) |
@@ -303,7 +303,7 @@ integrates in 16.16 fixed point with `ftol(vel * speed)` (5.3). Player shots are
 walked from `FUN_436f80`/`FUN_439b10` and use the shared `MotionState::step` (`FUN_464db0`).
 
 *Enemies* (`DAT_004b43dc` EnemyManager, list of `{enemy, next, prev}` nodes at `+0x68`): ANM VM
-ids at `+0x1120` (14 slots), sprite offsets `+0x1168`, parent slot indices `+0x1220`, position
+ids at `+0x1120` (14 slots), sprite offsets `+0x1160`, parent slot indices `+0x1220`, position
 `+0x1074`, hp `+0x2648`, flags `+0x26f8` (0x01000000 = being deleted, 0x02000000 = "sprite
 positions are absolute" mode). The ECL VM core is `FUN_467170` with the th12-specific
 instruction switch in `FUN_4154d0`.
@@ -461,7 +461,8 @@ tick when the object has no ticking timer.
 
 | site | what | gate |
 |---|---|---|
-| 0x436dd9 | player death particles | player timer |
+| 0x436bbe, 0x43740b | player life-state dispatch and death/stage-clear timer | boundary for non-alive state dispatch and the two scripted timers |
+| 0x436dd9 | player death particles | first boundary at timer value 3 |
 | 0x4374fc | the `state_timer % 60` counter | player timer |
 | 0x4368f7 | option gather counter | player timer |
 | 0x409fdb | bullet per-frame counters | bullet timer `+0x4e4` |
@@ -547,14 +548,12 @@ a translucent white veil stays on screen. Diagnosed from the `debug=1` UI VM dum
 the pause background tile VM after each game over. For a persistent visual artefact, dump object
 lists; counts and creation patterns say more than colours and flags.
 
-**Enemy interpolation.** Enemies (ECL) are FRAME nodes, so their positions change once per frame
-and their sprites would stutter at 60 Hz. `enemy_interp` runs after every update pass. For every
-live enemy it keeps the last two frame positions in a hash table keyed by enemy pointer (entries
-expire when an enemy is not seen for two frames) and writes each of its 14 sprite VMs' positions
-as `last - (last - prev) * (1 - alpha)` plus the sprite offset (and the parent VM's position for
-attached sprites, plus the 224,16 playfield offset in the normal mode), with `alpha = phase + dt`.
-Jumps larger than 48 px are treated as teleports and not interpolated. The sprites sit exactly at
-the frame position on the last tick of the frame, so the interpolation adds no persistent offset.
+**Enemy interpolation.** Enemies (ECL) are FRAME nodes. `enemy_interp` samples their two latest
+frame positions and registers a displacement `(last - prev) * (alpha - 1)` for their live VMs,
+with `alpha = min(phase + dt, 1)`. The game supplies each sprite's own ANM position, including the
+playfield offset, script offsets and parent attachments. The VM draw uses that position plus
+the displacement and restores the original position on return. Newly seen sprites, gaps in
+pose history and jumps larger than 48 px show the native position.
 
 ### 5.6 Replays
 

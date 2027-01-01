@@ -68,7 +68,8 @@ static void pause_resync_end(void) {
     if (!g_resync.tentative) return;
     g_resync.tentative = 0;
     if (g_frame_active) {                     /* the frame ran: the canonical slicing stays */
-        if (g_stat_resyncs++ < 8) LOG("resumed on replay frame %d: sub-step sequence continued from that frame", *(int*)(G_REPLAY_MANAGER + g_game->layout.replay_frame) - 1);
+        uint8_t* rm = g_game->addr.replay_manager ? G_REPLAY_MANAGER : NULL;
+        if (rm && g_stat_resyncs++ < 8) LOG("resumed on replay frame %d: sub-step sequence continued from that frame", *(int*)(rm + g_game->layout.replay_frame) - 1);
         return;
     }
     g_units_acc = g_resync.acc; g_units_total = g_resync.total; g_prev_frame = g_resync.prev; g_last_units = g_resync.last;
@@ -80,6 +81,7 @@ static void runner_pass_begin(void) {
        sub-stepping is one sub-tick -- a sixth of a frame at 360Hz -- into the frame, and that
        put a constant offset of most of a frame's movement into every comparison and buried the
        small real differences the trace exists to find. */
+    g_pass_cut = 0;
     if (g_major) { int was_active = g_frame_active; g_stop_id = NULL; g_frame_active = 0; pause_resync_begin(was_active); replay_trace_frame(); }
     else subtick_input_begin();
 }
@@ -88,16 +90,16 @@ static void runner_pass_end(int is_update) {
     if (is_update) {
         pause_resync_end();
         if (g_major && !g_skip_update) ++g_site_census_frames;
-        subtick_input_end(); enemy_interp(g_phase);
+        subtick_input_end(); enemy_interp(interp_phase());
     }
 }
 static int runner_node(void* id, uint32_t fn, void* arg, int is_update, NodeInvoke invoke, int* r) {
     int mode = node_mode(fn);
     if (mode == MODE_FRAME && !g_major) {
-        if (id == g_stop_id) return RUNNER_CUT;   /* the list was cut here on the last frame tick */
+        if (id == g_stop_id) { if (is_update) g_pass_cut = 1; return RUNNER_CUT; }   /* the list was cut here on the last frame tick */
         /* GameManager (g_game->addr.gm_callback) returns "stop" while paused (flags 0x10/0x20/0x40); a pause raised by a
            sub-stepped node mid-frame must cut the list immediately, not only at the next frame tick */
-        if (fn == g_game->addr.gm_callback) { uint8_t* gm = *(uint8_t**)g_game->addr.game_manager; if (gm && (*(uint32_t*)(gm + g_game->layout.gm_pause_flags) & 0x70)) return RUNNER_CUT; }
+        if (fn == g_game->addr.gm_callback) { uint8_t* gm = *(uint8_t**)g_game->addr.game_manager; if (gm && (*(uint32_t*)(gm + g_game->layout.gm_pause_flags) & 0x70)) { if (is_update) g_pass_cut = 1; return RUNNER_CUT; } }
         return RUNNER_SKIP;
     }
     int replay_node = is_update && g_major && (fn == g_game->addr.record_callback || fn == g_game->addr.playback_callback);   /* replay record / playback nodes */
@@ -125,15 +127,18 @@ static int runner_node(void* id, uint32_t fn, void* arg, int is_update, NodeInvo
         input_write(g_game->addr.game_released, saved_released);
         set_game_input(G_GAME_INPUT | saved_bomb);
     }
-    if (fn == g_game->addr.player_callback) { uint8_t* pl = *(uint8_t**)g_game->addr.player; if (pl) { g_ptf_prev = g_ptf_cur; g_ptf_cur = *(float*)(pl + g_game->layout.player_timer); } }
+    if (fn == g_game->addr.player_callback && g_game->addr.player) { uint8_t* pl = *(uint8_t**)g_game->addr.player; if (pl) { g_ptf_prev = g_ptf_cur; g_ptf_cur = *(float*)(pl + g_game->layout.player_timer); } }
     if (replay_node) { uint8_t* rm = G_REPLAY_MANAGER; if (rm && *(int*)(rm + g_game->layout.replay_frame) != frame_before) g_frame_active = 1; }
-    if (*r == 3 && g_major) g_stop_id = id;
+    if (*r == 3) {
+        if (is_update) g_pass_cut = 1;
+        if (g_major) g_stop_id = id;
+    }
     return RUNNER_CALLED;
 }
 
 int __cdecl __attribute__((used)) hfr_runner(uint8_t* runner) {
     int count = 0;
-    if (g_skip_update && runner == G_UPDATE_RUNNER) { enemy_interp(g_phase); return 1; }
+    if (g_skip_update && runner == G_UPDATE_RUNNER) { enemy_interp(interp_phase()); return 1; }
     int is_update = runner == G_UPDATE_RUNNER;
     if (is_update) runner_pass_begin();
     crit_enter();
@@ -186,7 +191,7 @@ done:
    adapter hooks the runner's entry, the one instruction that calls a node, and its exit, and
    points them here. Nodes are cdecl in the one engine that needs this. */
 int __cdecl __attribute__((used)) hfr_wrap_begin(void) {
-    if (g_skip_update) { enemy_interp(g_phase); return 1; }
+    if (g_skip_update) { enemy_interp(interp_phase()); return 1; }
     runner_pass_begin();
     return 0;
 }

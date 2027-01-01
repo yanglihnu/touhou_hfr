@@ -194,9 +194,9 @@ Everything else is `MODE_FRAME`; the named ones are in `th18_classes`.
 | `0x45f068` | 10 | shot object timer, boundary tick only |
 | `0x459ab3`, `0x46aa65`, `0x461965`, `0x461ab3` | 5 | replay save and load calls |
 
-Interpolation: `th18_enemy_sprites = {0x122c, 0x124, 0x164, 0x224, 0x4000000, 0x17c, 0x0c}`
-(sub-object `+0x122c`, VM position `+0x5f0`, parent contribution `+0x30`; `0x42ff80`); four
-options of `0xf0` at player `+0x670`, VM position word `0x17c`.
+Interpolation uses 14 enemy VM ids at `+0x1350` and four options of `0xf0` bytes at player
+`+0x670`. The draw uses the native VM position at `+0x5f0`. Native placement at `0x42ff80`
+includes the parent VM's local offset at `+0x30`.
 
 ## 7. Dimming
 

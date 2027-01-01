@@ -35,6 +35,13 @@ replay recorded while practising at another speed plays back normally; its patch
 the speed change and the log mentions it on playback. Pausing, while recording or watching,
 does not change how the rest of the stage is sliced at any rate.
 
+## TH07
+
+The game still writes its original T7RP files. High-rate drawing and input
+prediction use the same 60 Hz simulation and replay inputs as the original.
+The native replay menu opens existing files, and recordings made with the
+patch use the native format.
+
 ## TH08
 
 As TH10–20: a replay recorded with the patch carries the rate, the settings (`[hfr] substep`,

@@ -136,8 +136,11 @@ counters first; the bug list in [TH12_DEVNOTES.md](TH12_DEVNOTES.md) says what t
   menu reading a file's header into a throwaway manager (it writes 2 into `[+0x10]` first), not
   a replay starting. Hooked, it reads simulation metadata off every replay on disk when the list
   is built and raises a message box for any file the runtime does not recognise.
+- **Player life states.** At `0x42574a`, only state 1 dispatches on minor ticks. The death and
+  stage-clear timer reads logical speed on the frame boundary at `0x426194`. The frame-three
+  drop at `0x425aa9` checks the previous boundary to fire once during slow motion.
 - **Integer counters gated on the object's own timer** (`gate_block`): `0x406584` (bullet,
-  timer at `EBP+0x3f8`), `0x425aa9` and `0x426285` (player, timer at `EBP+0x474`). A gated
+  timer at `EBP+0x3f8`) and `0x426285` (player, timer at `EBP+0x474`). A gated
   block runs only on the tick where the object's integer timer changed: once per frame, at the
   object's own phase.
 - **Frame-boundary gates** (`gate_block` with `timer = -1`): `0x425520` and `0x4251c1`, the
@@ -166,7 +169,7 @@ counters first; the bug list in [TH12_DEVNOTES.md](TH12_DEVNOTES.md) says what t
   the argument is a script constant in frames, so the stub adds `value * logical` (stock
   semantics) instead of `value * logical * dt`.
 
-Enemy interpolation is not wired (`place_enemy` is NULL, which disables it safely). TH10's
+Enemy sprites run at native cadence (`queue_enemy_sprites` is NULL). TH10's
 enemy layout is not mapped. [TH11_DEVNOTES.md](TH11_DEVNOTES.md) (enemies) says what to look
 for, and the object layouts in [TH13_DEVNOTES.md](TH13_DEVNOTES.md) show how the ECL variable
 getter gives the layout in one table.

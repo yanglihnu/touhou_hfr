@@ -562,14 +562,15 @@ For every new `MODE_SUB` callback ask: who reads this system's state, and how of
 | `0x438631` | 25 | 1 | item state 1 "wait, then fall" countdown: the game's "already expired" branch (`jle 0x43865c`) stays ahead of the gate, so a falling item updates every tick; continues `0x43864a` |
 | `0x44dbf8` | 7 | 2, 9 | player state dispatch `jmp [eax*4+0x44ebf4]`: on a minor tick any state but 1 goes to the tail `0x44dfd1` |
 | `0x44d774`, `0x44d77c` | 8, 8 | 3 | `movement_cvttss(0x44d774, 0x8f, 0x604, R_ECX, 0)` and `(0x44d77c, 0x87, 0x608, R_EAX, 1)`: carry the truncation residual across sub-steps |
-| `0x44e16f` | 14 | 5 | invincibility blink guard: compare `g_ptf_prev` / `g_ptf_cur`; unchanged → `0x44e1a5`, else load `[edi+0x690]` and continue at `0x44e17d` |
-| `0x44d924` | 6 | 1 | focus counter `[+0x1830c]++`: `gate_block(0x44d924, 6, 0x44d92a, R_EDI, 0x68c)` |
+| `0x44e16f` | 6 | 1 | run the native invincibility blink check on frame boundaries |
+| `0x44d924` | 6 | 1 | advance the focus counter `[+0x1830c]` on frame boundaries |
 | `0x44d9a1` | 9 | 4 | option approach: minor tick → `0x44db3d`; else the game's `cmp eax,0x1e; jl 0x44db3d`, then `0x44d9aa` |
-| `0x44e01f`, `0x44e040` | 10, 10 | 6 | shot rates: multiply the increment by `g_factor`; continue at `0x44e029`, `0x44e04a` |
-| `0x451450` | 8 | 5 | shot-versus-enemy guard on the player state timer: `g_ptf_prev` / `g_ptf_cur`; changed → `0x451463`, unchanged → `0x451458` (return 0) |
-| `0x44e08d` | 13 | 5 | shot timer tick: prev = int; minor tick → `0x44e0dd`; boundary tick counts down by `g_logical` (continues `0x44e096`) |
-| `0x45101a` | 7 | 7 | shot-cycle rewind: swap the timer's rate pointer for `&g_logical` around `call 0x414420`; continues `0x451021` |
-| `0x45131b` | 13 | 5 | weapon timer tick: prev = int; minor tick stores int and float back unchanged (`0x45135f`); boundary tick advances by `g_logical` (`0x451328`) |
+| `0x44dff6` | 5 | 1 | skip the damage-volume loop on minor ticks |
+| `0x44e012` | 13 | — | call both native MotionState functions with the logical speed |
+| `0x44e08d` | 9 | — | replace the damage-volume timer's game-speed pointer with the logical rate |
+| `0x44e8d5` | 6 | — | step the player's life-state timer with the logical rate on frame boundaries |
+| `0x44e99f` | 6 | — | gate the firing cooldown, the fire/reset branch and the weapon pass. The cooldown uses the logical rate |
+| `0x44ea46`, `0x44ebd5` | 5, 5 | — | run the firing cycle and weapon pass at the logical speed |
 | `0x449a29` `0x44aa5c` `0x44b973` `0x4617b8` | 5 | — | replay save call sites (§10) |
 | `0x4549bc` `0x454b40` | 5 | — | replay load call sites that play (§10) |
 | debug only | | | `0x41686a` (7), `0x451463` (6), `0x4514ce` (11), `0x4514dd` (8), `0x451618` (7), `0x451671` (6) — §12 |
@@ -613,69 +614,51 @@ manager collects against the player inside its own update.
   less than one whole, and a velocity under six units a frame truncates to nothing, so the
   player would not move. `movement_cvttss` does nothing when the factor is 1, because the game's
   own slow-motion truncates the same way in stock.
-- **Blink.** "The state timer's integer changed and is a multiple of 3" (`0x44e16f`) would hold
-  for a sixth of a frame. Asked of the timer's float before and after this tick's Player call
-  (`g_ptf_prev` / `g_ptf_cur`), it is true every tick, so the "multiple of 3" holds for a whole
-  frame. TH13 replaces the identical guard at `0x446888`.
+- **Blink.** The native test at `0x44e16f` reads the life-state timer from the previous logic
+  frame. Execute it once per frame so the resulting sprite state covers the intervening draws.
 - **Options.** `(target - pos) * [+0x182bc] / 100` at `0x44d9aa`, blend 30. Thirty percent six
   times a frame is 88% a frame; the options would sit on the player instead of trailing her,
   which is a gameplay difference. The approach runs on frame boundaries; the tail from
   `0x44db3d`, which writes the option position into its sprite VMs, runs every tick. Smoothness
   comes from interpolation (§9).
 
-### Shots against enemies (`0x451400`, called by the enemy with its position and radius)
+### Shots against enemies (`0x451430`, called by the enemy with its position and radius)
 
-The enemy code is `MODE_FRAME`, so it asks on the boundary tick; both guards must be true there.
+The enemy code runs once per 60 Hz frame. The native hit test at `0x451430` requires the
+player's life-state timer to change integer value (`0x451450`). Each damage volume also needs
+an integer change on its countdown and a match for its interval at `+0x90` (`0x4514ce`). The
+life-state timer and the volume loop now advance together on frame boundaries. That preserves
+the two integer checks even when the stage slows the logical speed.
 
-- **Player state timer guard** (`0x451450`): "integer did not change → return 0". Unpatched,
-  nothing the player fires ever hits.
-- **Per-shot guard** (`0x4514ce`): "this shot's integer changed this tick and is a multiple of
-  the interval at `+0x80`" — the hit cadence in frames. Fixed where the timer is ticked, in the
-  player's tail (`0x44e08d`, a countdown by its rate pointer): one whole frame by the logical
-  speed on the boundary tick, nothing on the others, prev set to the integer. Per-frame total
-  and shot lifetime are unchanged.
+The volume loop at `0x44dff6` advances its motion, size, angle and timer as a single step. It
+finishes before the firing and weapon pass, which can create new volumes and set the dimensions
+of existing ones. The native order is preserved on frame boundaries.
 
-TH13 has this pair at `0x446888` and `0x4436b4`.
+In the weapon pass at `0x451380`, callbacks apply fixed changes per call. Examples include the
+gohei's steering (`0x451cd0`), the homing callback (`0x4518d0`), and acceleration by one
+(`0x452e00`). The full pass uses the logical speed once per frame so those callbacks and their
+hitboxes advance together. `th14_queue_option_sprites` also interpolates the weapon sprites during
+drawing (§9).
 
-**Shot rates.** `[-0x64] += [-0x60]` and the angle `[-0x5c] += [-0x58]` from the loop cursor at
-`0x44e01f` and `0x44e040`. Nothing multiplies them by the speed; sub-stepped, a homing shot's aim
-converged six times as fast and landed shots that would have missed. Reported by a player as
-"slightly more damage". TH13 has the same pair and fix at `0x443691`.
-
-**Weapons.** Reimu's focus weapon kept moving and stopped damaging. Every weapon type's update
-asks its timer's integer "did it change, and is it a multiple of N": the cadence on which the
-weapon fires, retargets and drives the damage volume it owns in the shot array (`weapon+0xc0`,
-flags set to the swept shape at `0x451b17`). The timer is ticked at `0x45131b` with the game
-speed as its rate. Same treatment as the shot timer. Weapon motion is a MotionState stepped every
-tick by `0x4510b0`, so nothing moves in steps.
-
-**Shot cycle.** One timer at `[+0x18338]`, driven by `0x450fb0`. Pressing shoot starts it at 0,
-every integer it passes fires that pattern step (`0x450ed0` takes the integer), and at 14 with
-the button held it rewinds by 14. `timer_rewind` (`0x414420`) multiplies the amount by the
-timer's rate (`mulss xmm1,xmm2`), so sub-stepped it rewound by 14/6: the timer fell from 14 to
-about 11.7 and only steps 12 and 13 came round again. Holding fired one or two shots and then
-nothing; tapping (which sets the timer to -1, then 0) fired a burst. A rewind is a discrete
-reset, so it takes the logical speed. `0x414420` has exactly one caller, and at 60 Hz
-`g_logical` is what the rate already holds, so the site is bit-identical with sub-stepping off.
-TH14 has no second rewind site; the sweep across TH10–13 is in
-[DEVNOTES_RUNTIME.md §11](../DEVNOTES_RUNTIME.md).
+The firing cycle at `0x450fb0` fires steps 0 through 14 and spends step 14 rewinding before the
+next cycle. The previous rewind fix corrected the rewind amount while allowing it to complete
+within a sub-tick. The new frame gate includes the cooldown, the fire/reset branch and the
+weapon pass, so the whole cycle keeps its stock timing. This is HFR simulation revision 3.
 
 ## 9. Render interpolation
 
-**Enemies.** `enemy_interp` places enemy sprites every tick between the last two frame
-positions — the same one-frame lag everything sub-stepped has. `th14_place_enemy` walks the 14
-VM ids of the sub-object (§4); unless the absolute-position bit is set it adds the sprite offset
-and the parent VM's contribution, and writes VM `+0x59c`.
+`th14_queue_enemy_sprites` walks the 14 VM ids at enemy `+0x1314`. Each VM's anchor at `+0x59c`
+already includes the native placement from §4. The draw temporarily adds the difference
+between the interpolated and latest enemy position to that anchor.
 
-**Options.** `place_options` is a second, optional profile hook called from the same place as
-`place_enemy` with the frame-boundary flag. The adapter keeps its own tracking (eight slots,
-`th14_opt`). A delta beyond ±6144 units (a whole screen) in one frame is a teleport and is not
-interpolated. The option loop's tail at `0x44db3d` writes the two VMs from the two fixed-point
-integers scaled by the 1/128 at `0x4c1900`, z zero; `th14_place_options` runs after the pass and
-overwrites them.
+`th14_queue_option_sprites` captures eight native option positions at frame boundaries. The
+game's option loop at `0x44db3d` writes both VMs using the fixed-point position. HFR adds the
+render displacement at 1/128 pixel per position unit. A delta beyond ±6144 units in one frame
+snaps to the native pose.
 
-The interpolation pass checks `addr.anm_manager` before use, so a profile may have one hook
-without the other.
+For weapons, the same draw pass takes the difference between consecutive positions at `+0x54`
+and applies it to the sprite with ID at `+0x14`. Position history follows the sprite ID when a
+weapon slot is reused. The override only applies during the draw.
 
 ## 10. Replay extension
 
@@ -749,7 +732,7 @@ breaks" — held for the install path and not for the run path before these guar
 
 **Site census.** `E_count` / `site_census_report`: counters a profile's site hooks increment,
 printed on the debug stats line. Installed only with `debug=1`, inside the game's own guards in
-the shot-versus-enemy test `0x451400`:
+the shot-versus-enemy test `0x451430`:
 
 | counter | site | |
 |---|---|---|
@@ -803,10 +786,13 @@ stretch by eye produced one wrong conclusion here (§13).
 
 ### Damage
 
-Report: the player does slightly more damage sub-stepped. After the guard and shot-rate fixes,
-on one spell card with sub-stepping on and off: damage per landed hit 62.6 and 62.4; hit rate
-per shot alive varied by about a quarter within each condition, more than between conditions.
-No difference was measurable. No valid test has confirmed parity either.
+The revision 2 build fired 634 cycle steps at 320 Hz over 600 logic frames. Revision 3 fires the
+same 600 steps on the same frames as at 60 Hz. The earlier gohei regression returned 3,772 damage
+at 320 Hz before revision 2. Its 60 Hz reference of 3,036 is still matched.
+
+The controlled damage tests compare hit frames for the gohei, a homing weapon, an accelerating
+weapon and an independent damage volume at 60, 144, 160, 320 and 360 Hz. They also compare 60
+and 320 Hz at half logical speed with two starting phases of the life-state timer.
 
 ### The stock-replay test is not a parity test
 
@@ -983,16 +969,9 @@ still gives the read-after-write explanation as complete; the measurements above
 
 ## 14. Tests
 
-- `tools/test_th14_stubs.py` (Unicorn; `python tools/test_th14_stubs.py build/tests/th14.exe`):
-  - `0x45101a` rewinds the shot cycle by a whole 14 at factors 0.25, 1.0, 1/6 and with
-    `g_logical` 0.5; prev stays, the rate pointer is restored, ESP does not leak. A companion
-    case calls the game's `timer_rewind` with a rate of 1/6 and asserts it subtracts 14/6 — the
-    reason the stub exists.
-  - `0x45131b` advances the weapon timer one whole frame on the boundary tick only, with prev
-    set to the integer on every tick (run to `0x45136b`, before the stack-cookie check).
-  - The whole shot cycle `0x450fb0` with shoot held (`0x4d6a90` = 1, player state `+0x684` = 1,
-    `0x450ed0` replaced by `ret 4` and counted), 60 frames: all 15 steps (0..14) fire in steady
-    state at 60, 240, 360 and 600 Hz, and the shot count stays within a fifth of the 60 Hz count.
+- `tools/test_th14_stubs.py` runs the gated native Player blocks and the enemy hit test for the
+  comparisons in §13. It checks held fire, release and re-press, and restoration of the sub-step
+  speed after each block.
 - `tools/test_speed.h`: builds a real speed site and a real `movement_cvttss` site through the
   real installer, loads all eight XMM registers with sentinels, runs the site, checks arithmetic
   and registers. With the XMM save removed it reports
@@ -1022,7 +1001,7 @@ still gives the read-after-write explanation as complete; the measurements above
 - **Other intra-frame readers.** How many other places read on a sub-tick something another
   system writes later in the frame, or an integer that lags (§8, hazards 10 and 11), is unknown.
   Reading cannot find them; the two-playback fingerprint can, for the paths a replay exercises.
-- **Damage parity** unproven (§13).
+- **Full-stage damage parity** is still outside the controlled tests in §13.
 - **Pause test**: supervisor flags at `0x4db558 + 0x80` not read; the runtime's test uses
   TH10–13's `0x70`.
 - **`pp`** not described: the swap chain is not reset with scaling off.

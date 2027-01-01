@@ -11,19 +11,36 @@
 static int g_settings[UI_SETTING_COUNT] = { 1, 2, 1, 0, 1, 1, 1 };
 static const char* g_names[] = { "nearest", "bilinear", "sharp-bilinear", "mmpx", "xbr-lv2" };
 static int g_failed;
+extern int hfr_menu_verify_zh_glyphs_for_test(int* out_total, int* out_missing);
 
-int         hfr_ui_get(int id) { return (id >= 0 && id < UI_SETTING_COUNT) ? g_settings[id] : 0; }
-void        hfr_ui_set(int id, int v) { if (id >= 0 && id < UI_SETTING_COUNT) g_settings[id] = v; }
+int hfr_ui_get(int id) {
+    if (id == UI_EFFECTIVE_ZH) return g_settings[UI_LANGUAGE] == 2 || (g_settings[UI_LANGUAGE] == 0 && g_settings[UI_EFFECTIVE_ZH]);
+    return (id >= 0 && id < UI_SETTING_COUNT) ? g_settings[id] : 0;
+}
+void hfr_ui_set(int id, int v) {
+    if (id >= 0 && id < UI_SETTING_COUNT) g_settings[id] = v;
+}
 int         hfr_ui_filter_count(void) { return 5; }
 const char* hfr_ui_filter_name(int i) { return (i >= 0 && i < 5) ? g_names[i] : ""; }
 int         hfr_ui_filter_is_fixed_scale(int i) { return i == 3; }
 int         hfr_ui_post_count(void) { return 2; }
 const char* hfr_ui_post_name(int i) { return i == 0 ? "cas" : i == 1 ? "unsharp-mask" : ""; }
 void        hfr_ui_save(void) { printf("  (save called)\n"); }
-void        hfr_ui_status(char* b, int n) { snprintf(b, (size_t)n, "TH12 v1.00b   1280 x 960 window   360 Hz logic / 360 Hz present"); }
+void        hfr_ui_status(char* b, int n) {
+    if (hfr_ui_get(UI_EFFECTIVE_ZH))
+        snprintf(b, (size_t)n, "TH12 v1.00b   1280 x 960 窗口   360 Hz 逻辑 / 360 Hz 呈现");
+    else
+        snprintf(b, (size_t)n, "TH12 v1.00b   1280 x 960 window   360 Hz logic / 360 Hz present");
+}
 /* every class fadeable, as the x86 runtime reports */
-void        hfr_ui_rate_info(char* b, int n) { snprintf(b, (size_t)n, "presenting 360/s, simulating 60/s"); }
-void        hfr_ui_scale_info(char* b, int n) { snprintf(b, (size_t)n, "640x480 game image at 2x, 0 x 0 of black bars"); }
+void        hfr_ui_rate_info(char* b, int n) {
+    if (hfr_ui_get(UI_EFFECTIVE_ZH)) snprintf(b, (size_t)n, "呈现 360/秒，模拟 60/秒");
+    else snprintf(b, (size_t)n, "presenting 360/s, simulating 60/s");
+}
+void        hfr_ui_scale_info(char* b, int n) {
+    if (hfr_ui_get(UI_EFFECTIVE_ZH)) snprintf(b, (size_t)n, "640x480 游戏画面 (2x 缩放，铺满窗口)");
+    else snprintf(b, (size_t)n, "640x480 game image at 2x, 0 x 0 of black bars");
+}
 int         hfr_ui_menu_key(void) { return VK_F11; }
 void        hfr_menu_requested(void) { hfr_menu_toggle(); }   /* the runtime acts on this per frame */
 /* The runtime turns the key's level into a press; here the harness just mirrors that. */
@@ -72,7 +89,6 @@ int main(void) {
        D3DSBT_ALL block captured around the overlay -- the integration, not just the widgets. */
     IDirect3D9Ex* d3dex = NULL;
     if (FAILED(Direct3DCreate9Ex(D3D_SDK_VERSION, &d3dex)) || !d3dex) { printf("FAIL: no Direct3D 9Ex\n"); return 2; }
-    IDirect3D9* d3d = (IDirect3D9*)d3dex;
     D3DPRESENT_PARAMETERS pp; memset(&pp, 0, sizeof pp);
     pp.BackBufferWidth = 1280; pp.BackBufferHeight = 960; pp.BackBufferFormat = D3DFMT_X8R8G8B8;
     pp.BackBufferCount = 1; pp.SwapEffect = D3DSWAPEFFECT_DISCARD; pp.hDeviceWindow = h;
@@ -107,11 +123,34 @@ int main(void) {
     if (!hfr_menu_init(dev, h)) { printf("FAIL: hfr_menu_init\n"); return 2; }
     printf("menu initialised\n");
 
-    /* a few frames with only the startup hint, then the menu itself */
+    /* a few frames with only the startup hint, then the menu itself (EN -> live switch -> zh-CN -> EN) */
+    g_settings[UI_VIDEO_AVAILABLE] = 1;
+    g_settings[UI_OWN_PRESENT] = 1;
+    g_settings[UI_DIM_AVAILABLE] = 1;
+    g_settings[UI_DIM_CLASSES] = (1 << 5) - 1;
+    g_settings[UI_GAME_SPEED] = 50;
+    g_settings[UI_LANGUAGE] = 1;
     for (int frame = 0; frame < 240; ++frame) {
         MSG msg;
         while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
         if (frame == 30) { hfr_menu_toggle(); printf("menu toggled -> %d\n", hfr_menu_visible()); }
+        if (frame == 90) {
+            g_settings[UI_LANGUAGE] = 2;   /* live switch English -> Simplified Chinese */
+            printf("switched language live -> zh-CN\n");
+        }
+        if (frame == 150) {
+            int total = 0, missing = -1;
+            if (!hfr_menu_verify_zh_glyphs_for_test(&total, &missing)) {
+                printf("FAIL: zh-CN glyph check failed (total=%d missing=%d)\n", total, missing);
+                g_failed = 1;
+            } else {
+                printf("PASS: zh-CN CJK font verified (%d glyphs checked, %d missing)\n", total, missing);
+            }
+        }
+        if (frame == 180) {
+            g_settings[UI_LANGUAGE] = 1;   /* live switch Simplified Chinese -> English */
+            printf("switched language live -> en\n");
+        }
         /* the "game" draws into its render target */
         dev->lpVtbl->Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, D3DCOLOR_XRGB(20, 20, 40), 1.0f, 0);
         /* then the patch presents it, with the overlay on top, exactly as scaler_blit does */
@@ -129,7 +168,40 @@ int main(void) {
         if (block) block->lpVtbl->Apply(block);
         chain->lpVtbl->Present(chain, NULL, NULL, NULL, NULL, 0);
     }
-    printf(g_failed ? "FAIL: the overlay reported a problem\n" : "PASS: menu rendered 240 frames (hint and window)\n");
+    printf(g_failed ? "FAIL: the overlay reported a problem\n" : "PASS: menu rendered 240 frames (EN -> live zh-CN -> EN)\n");
+    hfr_menu_shutdown();
+
+    /* Second pass: start directly in Simplified Chinese (as touhou_hfr_cn.exe does) so the
+       startup hint and first menu frame render in CJK without any mid-run atlas rebuild. */
+    g_settings[UI_LANGUAGE] = 2;
+    if (!hfr_menu_init(dev, h)) { printf("FAIL: second hfr_menu_init (zh-CN)\n"); return 2; }
+    for (int frame = 0; frame < 60; ++frame) {
+        MSG msg;
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageA(&msg); }
+        if (frame == 20) hfr_menu_toggle();
+        dev->lpVtbl->Clear(dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, D3DCOLOR_XRGB(20, 20, 40), 1.0f, 0);
+        if (block) block->lpVtbl->Capture(block);
+        if (SUCCEEDED(dev->lpVtbl->BeginScene(dev))) {
+            dev->lpVtbl->SetRenderTarget(dev, 0, chain_bb);
+            dev->lpVtbl->SetDepthStencilSurface(dev, NULL);
+            D3DVIEWPORT9 vp = { 0, 0, 1280, 960, 0.0f, 1.0f };
+            dev->lpVtbl->SetViewport(dev, &vp);
+            dev->lpVtbl->Clear(dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
+            hfr_menu_render(dev, 1280, 960);
+            dev->lpVtbl->EndScene(dev);
+            if (rt_surf) { dev->lpVtbl->SetRenderTarget(dev, 0, rt_surf); dev->lpVtbl->SetDepthStencilSurface(dev, rt_ds); }
+        }
+        if (block) block->lpVtbl->Apply(block);
+        chain->lpVtbl->Present(chain, NULL, NULL, NULL, NULL, 0);
+    }
+    {
+        int total = 0, missing = -1;
+        if (!hfr_menu_verify_zh_glyphs_for_test(&total, &missing)) {
+            printf("FAIL: direct zh-CN glyph check failed (total=%d missing=%d)\n", total, missing);
+            g_failed = 1;
+        }
+    }
+    printf(g_failed ? "FAIL: direct zh-CN init reported a problem\n" : "PASS: direct zh-CN init rendered 60 frames (hint + menu)\n");
     hfr_menu_shutdown();
     return g_failed;
 }

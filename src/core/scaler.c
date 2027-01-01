@@ -89,8 +89,13 @@ static int g_float_rt_state;      /* 0 unknown, 1 available, -1 not supported by
    and picks the wrong pixels along every edge. The cost of the extra channel is nothing. */
 #define PASS_FORMAT D3DFMT_A8R8G8B8
 static IDirect3DStateBlock9* g_state;
-static int g_native_w, g_native_h;           /* the size the game believes it renders at */
+static int g_game_w, g_game_h;               /* the game's 1x logical size (for window sizing) */
+static int g_native_w, g_native_h;           /* the render-target size (g_game * g_iscale) */
 static int g_iscale = 1;                     /* internal resolution factor (video.internal_scale), see d3d9.c */
+static int g_iscale_active;                  /* defined in backends/d3d9.c; current RT is g_src_surf */
+static int g_in_scene;                       /* tracked by d3d9.c BeginScene/EndScene hooks */
+static HRESULT raw_set_viewport(IDirect3DDevice9* dev, const D3DVIEWPORT9* vp);
+static void dim_update_flush_flag(void);
 static int g_out_w, g_out_h;                 /* the real swap chain size */
 static int g_scaler_ok;                      /* redirection is live */
 static int g_display_hz = 60;                /* the display's own rate, for "auto" */
@@ -158,6 +163,8 @@ static void scaler_release(void) {
     external_release();
     texscale_release(); dim_release();
     g_scaler_ok = 0;
+    g_iscale_active = 0;
+    g_in_scene = 0;
     g_pass_w = g_pass_h = 0;
     scaler_release_output();
     SAFE_RELEASE(g_state); scaler_release_pass();
@@ -212,10 +219,11 @@ static int window_override_pp(D3DPRESENT_PARAMETERS* out, HWND hwnd);
 static void scaler_adjust_pp(D3DPRESENT_PARAMETERS* out, const D3DPRESENT_PARAMETERS* game, HWND hwnd, int want_w, int want_h) {
     *out = *game;
     if (g_external || !g_scaler_enabled) return;
-    if (g_native_w <= 0) {
-        g_native_w = (int)game->BackBufferWidth; g_native_h = (int)game->BackBufferHeight;
+    int gw = (int)game->BackBufferWidth, gh = (int)game->BackBufferHeight;
+    if (gw > 0 && gh > 0 && (g_native_w <= 0 || gw != g_game_w || gh != g_game_h)) {
+        g_game_w = gw; g_game_h = gh;
         g_iscale = cfg.internal_scale < 1 ? 1 : cfg.internal_scale > 4 ? 4 : cfg.internal_scale;
-        g_native_w *= g_iscale; g_native_h *= g_iscale;   /* the surface the game draws on */
+        g_native_w = g_game_w * g_iscale; g_native_h = g_game_h * g_iscale;   /* the surface the game draws on */
     }
     window_override_pp(out, hwnd);
     if (!out->Windowed) {
@@ -292,7 +300,6 @@ static void external_create(IDirect3DDevice9* dev) {
     if (SUCCEEDED(g_ext_bb->lpVtbl->GetDesc(g_ext_bb, &d)) && d.Width && d.Height) {
         g_out_w = (int)d.Width; g_out_h = (int)d.Height;
     }
-    if (!g_state && FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_state))) g_state = NULL;
     /* Drawing the menu needs a scene of our own, and closing it is the difficulty: the
        device's EndScene *is* the other renderer's compositor, so ending our scene with it
        composes its picture over the menu we just drew. Measured, not assumed -- it is why
@@ -308,6 +315,7 @@ static void external_create(IDirect3DDevice9* dev) {
     }
     if (under && under != dev) {
         g_ext_dev = under;
+        if (!g_state && FAILED(g_ext_dev->lpVtbl->CreateStateBlock(g_ext_dev, D3DSBT_ALL, &g_state))) g_state = NULL;
         LOG("external renderer: the menu will be drawn on the %dx%d surface it presents", g_out_w, g_out_h);
     } else {
         if (under) under->lpVtbl->Release(under);
@@ -358,13 +366,17 @@ static void external_overlay(IDirect3DDevice9* dev) {
             D3DVIEWPORT9 vp; vp.X = 0; vp.Y = 0; vp.Width = (DWORD)g_out_w; vp.Height = (DWORD)g_out_h; vp.MinZ = 0.0f; vp.MaxZ = 1.0f;
             u->lpVtbl->SetDepthStencilSurface(u, NULL);
             u->lpVtbl->SetViewport(u, &vp);
-            ui_render_frame(dev, NULL);   /* the menu's own device is the one it was built on */
+            /* Reset texture-coordinate transforms (e.g. TH10 scrolling clouds) before ImGui draws. */
+            u->lpVtbl->SetTextureStageState(u, 0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+            u->lpVtbl->SetTextureStageState(u, 0, D3DTSS_TEXCOORDINDEX, 0);
+            ui_render_frame(u, NULL);   /* built and drawn consistently on the underlying device */
         }
         u->lpVtbl->EndScene(u);
     }
-    if (g_state) g_state->lpVtbl->Apply(g_state);
+    /* Rebind targets before Apply() so Apply() restores the previous viewport after SetRenderTarget resets it. */
     u->lpVtbl->SetRenderTarget(u, 0, rt);
     u->lpVtbl->SetDepthStencilSurface(u, ds);
+    if (g_state) g_state->lpVtbl->Apply(g_state);
     if (rt) rt->lpVtbl->Release(rt);
     if (ds) ds->lpVtbl->Release(ds);
 }
@@ -418,6 +430,36 @@ fail:
     scaler_release();
     g_scaler_enabled = 0;
     return 0;
+}
+/* Rebuild only the game's render target and depth stencil when a swallowed Reset asks
+   for a new logical backbuffer resolution, without resetting the device or dropping textures. */
+static int scaler_resize_source(IDirect3DDevice9* dev, int gw, int gh) {
+    if (!dev || !g_scaler_ok || gw <= 0 || gh <= 0) return 0;
+    int nw = gw * g_iscale, nh = gh * g_iscale;
+    IDirect3DTexture9* tex = NULL;
+    IDirect3DSurface9 *surf = NULL, *ds = NULL;
+    HRESULT hr = dev->lpVtbl->CreateTexture(dev, (UINT)nw, (UINT)nh, 1,
+                                            D3DUSAGE_RENDERTARGET, g_bb_format, D3DPOOL_DEFAULT, &tex, NULL);
+    if (SUCCEEDED(hr)) hr = tex->lpVtbl->GetSurfaceLevel(tex, 0, &surf);
+    if (SUCCEEDED(hr)) hr = dev->lpVtbl->CreateDepthStencilSurface(dev, (UINT)nw, (UINT)nh, g_ds_format,
+                                                                   D3DMULTISAMPLE_NONE, 0, TRUE, &ds, NULL);
+    if (FAILED(hr)) {
+        SAFE_RELEASE(ds); SAFE_RELEASE(surf); SAFE_RELEASE(tex);
+        LOG("scaler: source resize %dx%d failed (0x%08lx); keeping %dx%d", nw, nh, (long)hr, g_native_w, g_native_h);
+        return 0;
+    }
+    IDirect3DTexture9* old_tex = g_src_tex;
+    IDirect3DSurface9 *old_surf = g_src_surf, *old_ds = g_src_ds;
+    g_game_w = gw; g_game_h = gh;
+    g_native_w = nw; g_native_h = nh;
+    g_src_tex = tex; g_src_surf = surf; g_src_ds = ds;
+    scaler_release_pass();
+    SAFE_RELEASE(g_lockable); SAFE_RELEASE(g_shot_rt);
+    dev->lpVtbl->SetRenderTarget(dev, 0, g_src_surf);
+    dev->lpVtbl->SetDepthStencilSurface(dev, g_src_ds);
+    SAFE_RELEASE(old_ds); SAFE_RELEASE(old_surf); SAFE_RELEASE(old_tex);
+    LOG("scaler: rebuilt game surface to %dx%d (logical %dx%d)", g_native_w, g_native_h, g_game_w, g_game_h);
+    return 1;
 }
 /* After Present, and after every reset, the game must find its own surface bound again. */
 static void scaler_rebind(IDirect3DDevice9* dev) {
@@ -491,8 +533,8 @@ static void draw_quad(IDirect3DDevice9* dev, IDirect3DTexture9* tex, const struc
 }
 /* Same rectangle, but in clip space for the pass-through vertex shader. The half-pixel
    shift is applied before the conversion, so both paths rasterise identically. */
-static void draw_quad_vs(IDirect3DDevice9* dev, IDirect3DTexture9* tex, const struct ScaleRect* r, int tw, int th) {
-    if (tw < 1 || th < 1) return;
+static HRESULT draw_quad_vs(IDirect3DDevice9* dev, IDirect3DTexture9* tex, const struct ScaleRect* r, int tw, int th) {
+    if (tw < 1 || th < 1) return E_INVALIDARG;
     float x0 = ((float)r->x - 0.5f) * 2.0f / (float)tw - 1.0f;
     float x1 = ((float)r->x - 0.5f + (float)r->w) * 2.0f / (float)tw - 1.0f;
     float y0 = 1.0f - ((float)r->y - 0.5f) * 2.0f / (float)th;
@@ -505,14 +547,13 @@ static void draw_quad_vs(IDirect3DDevice9* dev, IDirect3DTexture9* tex, const st
     };
     dev->lpVtbl->SetTexture(dev, 0, (IDirect3DBaseTexture9*)tex);
     dev->lpVtbl->SetFVF(dev, QUAD_FVF_VS);
-    dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, v, sizeof v[0]);
+    return dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, v, sizeof v[0]);
 }
 /* Render one prepass into the intermediate target, optionally through a filter shader. */
-static void shader_constants(IDirect3DDevice9* dev, int sw, int sh, int tw, int th) {
+static void shader_constants(IDirect3DDevice9* dev, int sw, int sh, int tw, int th, int ow, int oh) {
     float c0[4] = { (float)sw, (float)sh, sw ? 1.0f / sw : 0.0f, sh ? 1.0f / sh : 0.0f };
     float c1[4] = { (float)tw, (float)th, tw ? 1.0f / tw : 0.0f, th ? 1.0f / th : 0.0f };
-    float c2[4] = { (float)g_native_w, (float)g_native_h,
-                    g_native_w ? 1.0f / g_native_w : 0.0f, g_native_h ? 1.0f / g_native_h : 0.0f };
+    float c2[4] = { (float)ow, (float)oh, ow ? 1.0f / ow : 0.0f, oh ? 1.0f / oh : 0.0f };
     float c3[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     dev->lpVtbl->SetPixelShaderConstantF(dev, 0, c0, 1);
     dev->lpVtbl->SetPixelShaderConstantF(dev, 1, c1, 1);
@@ -581,7 +622,7 @@ static IDirect3DTexture9* run_chain(IDirect3DDevice9* dev, struct Filter* f) {
         if (pass->s.want_float) g_float_rt_state = 1;
         dev->lpVtbl->SetVertexShader(dev, vs);
         dev->lpVtbl->SetPixelShader(dev, pass->ps);
-        shader_constants(dev, sw, sh, w, h);
+        shader_constants(dev, sw, sh, w, h, g_native_w, g_native_h);
         dev->lpVtbl->SetTexture(dev, 1, (IDirect3DBaseTexture9*)g_src_tex);
         for (int j = 0; j < i && j < CHAIN_SAMPLERS - 2; ++j)
             dev->lpVtbl->SetTexture(dev, (DWORD)(2 + j), (IDirect3DBaseTexture9*)g_pass[j].tex);
@@ -646,7 +687,11 @@ static void scaler_blit(IDirect3DDevice9* dev) {
     g_tex_generating++;
     if (g_state) g_state->lpVtbl->Capture(g_state);
     struct ScaleRect dst = scale_rect(g_native_w, g_native_h, g_out_w, g_out_h, cfg.scaling);
-    if (FAILED(dev->lpVtbl->BeginScene(dev))) { if (g_state) g_state->lpVtbl->Apply(g_state); return; }
+    if (FAILED(dev->lpVtbl->BeginScene(dev))) {
+        if (g_state) g_state->lpVtbl->Apply(g_state);
+        g_tex_generating--;
+        return;
+    }
     IDirect3DTexture9* src; int filter; IDirect3DPixelShader9* final_ps; int src_w, src_h;
     select_filter(dev, &dst, &src, &filter, &final_ps, &src_w, &src_h);
     /* Whatever produced it, an image larger than the window has to be averaged down rather
@@ -676,7 +721,7 @@ static void scaler_blit(IDirect3DDevice9* dev) {
     if (final_ps) {
         dev->lpVtbl->SetVertexShader(dev, quad_vertex_shader(dev));
         dev->lpVtbl->SetPixelShader(dev, final_ps);
-        shader_constants(dev, src_w, src_h, at.w, at.h);
+        shader_constants(dev, src_w, src_h, at.w, at.h, g_native_w, g_native_h);
         draw_quad_vs(dev, src, &at, tw, th);
         dev->lpVtbl->SetPixelShader(dev, NULL);
         dev->lpVtbl->SetVertexShader(dev, NULL);
@@ -694,7 +739,7 @@ static void scaler_blit(IDirect3DDevice9* dev) {
         quad_states(dev, D3DTEXF_LINEAR);
         dev->lpVtbl->SetVertexShader(dev, quad_vertex_shader(dev));
         dev->lpVtbl->SetPixelShader(dev, post->pass[0].ps);
-        shader_constants(dev, dst.w, dst.h, dst.w, dst.h);
+        shader_constants(dev, dst.w, dst.h, dst.w, dst.h, g_native_w, g_native_h);
         float params[4] = { (float)cfg.sharpen_strength / 100.0f, 0.0f, 0.0f, 0.0f };
         dev->lpVtbl->SetPixelShaderConstantF(dev, 3, params, 1);
         draw_quad_vs(dev, g_post.tex, &dst, g_out_w, g_out_h);
@@ -712,10 +757,17 @@ static void scaler_blit(IDirect3DDevice9* dev) {
     g_stat_blits++;
 }
 
+static HRESULT (__stdcall *orig_BeginScene)(IDirect3DDevice9*);
+static HRESULT __stdcall hook_BeginScene(IDirect3DDevice9* dev) {
+    HRESULT hr = orig_BeginScene(dev);
+    if (SUCCEEDED(hr)) g_in_scene++;
+    return hr;
+}
 static HRESULT __stdcall hook_EndScene(IDirect3DDevice9* dev) {
     static int busy;
     HRESULT hr = orig_EndScene(dev);
-    if (!busy) { busy = 1; external_overlay(dev); busy = 0; }
+    if (SUCCEEDED(hr) && g_in_scene > 0) g_in_scene--;
+    if (g_external && !busy) { busy = 1; external_overlay(dev); busy = 0; }
     return hr;
 }
 static HRESULT hook_Present_inner(IDirect3DDevice9* dev, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty);
@@ -730,6 +782,7 @@ static HRESULT hook_Present_inner(IDirect3DDevice9* dev, const RECT* src, const 
        Before the blit, so a rebuilt swap chain is the one we then draw into. */
     if (!g_frame_hook_installed) hfr_housekeeping();
     g_dim_frame_done = 0;
+    dim_update_flush_flag();
     if (g_dim_trace_frames > 0) { LOG("draw ---- present"); g_dim_trace_frames--; g_dim_trace_n = 0; if (g_log_lazy && g_log) fflush(g_log); }
     else if (cfg.debug && g_dim_available && dim_in_game() && (++g_dim_ingame_frames % (cfg.debug >= 3 ? 1 : cfg.debug >= 2 ? 30 : 600)) == 0 && g_dim_ingame_frames <= (cfg.debug >= 3 ? 3600 : 36000)) g_dim_trace_frames = 1;   /* one frame every ten seconds of a stage (debug=2: every half second), for the first ten minutes: the draw table */
     scaler_blit(dev);
@@ -776,7 +829,7 @@ static IDirect3DSurface9* lockable_copy(IDirect3DDevice9* dev) {
     } else hr = dev->lpVtbl->GetRenderTargetData(dev, g_src_surf, g_lockable);
     dev->lpVtbl->SetRenderTarget(dev, 0, g_src_surf);
     dev->lpVtbl->SetDepthStencilSurface(dev, g_src_ds);
-    if (have_vp) dev->lpVtbl->SetViewport(dev, &vp);
+    if (have_vp) raw_set_viewport(dev, &vp);
     if (FAILED(hr)) { LOG("scaler: screenshot copy failed (0x%08lx)", (long)hr); return NULL; }
     return g_lockable;
 }
@@ -785,8 +838,12 @@ static HRESULT __stdcall hook_GetBackBuffer(IDirect3DDevice9* dev, UINT chain, U
         /* Every caller but the screenshot gets the render target itself, which is what the
            capture-screen-to-sprite path has always been given and is happy with. */
         IDirect3DSurface9* give = NULL;
-        if (g_in_screenshot) give = lockable_copy(dev);
-        if (!give) give = g_src_surf;
+        if (g_in_screenshot) {
+            give = lockable_copy(dev);
+            if (!give) { *out = NULL; return E_FAIL; }
+        } else {
+            give = g_src_surf;
+        }
         ++g_stat_backbuffer;
         if (g_stat_backbuffer <= 3 || g_stat_backbuffer % 3600 == 0)
             LOG("scaler: back buffer handed to the game (%u so far; %s)", g_stat_backbuffer,

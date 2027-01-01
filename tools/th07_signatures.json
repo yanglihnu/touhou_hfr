@@ -1,0 +1,112 @@
+[
+ {
+  "address": "0x4341f7",
+  "bytes": "e8 e4 04 00 00",
+  "description": "WinMain's call to GameWindow::Render"
+ },
+ {
+  "address": "0x4346bb",
+  "bytes": "e8 3b 4f 00 00",
+  "description": "GameWindow::Present calls TakeSnapshot"
+ },
+ {
+  "address": "0x4346e0",
+  "bytes": "55 8b ec 83 ec 4c 89 4d cc",
+  "description": "GameWindow::Render thiscall entry"
+ },
+ {
+  "address": "0x434718",
+  "bytes": "7f 74",
+  "description": "Native draw frameskip branch"
+ },
+ {
+  "address": "0x434752",
+  "bytes": "e8 c9 b6 ff ff",
+  "description": "Render calls Chain::RunDrawChain"
+ },
+ {
+  "address": "0x4347df",
+  "bytes": "e8 7c b5 ff ff",
+  "description": "Render calls Chain::RunCalcChain"
+ },
+ {
+  "address": "0x4347ec",
+  "bytes": "e8 cf 81 01 00",
+  "description": "Render calls SoundPlayer::ProcessQueues"
+ },
+ {
+  "address": "0x434820",
+  "bytes": "0f b6 05 8a 5a 57 00",
+  "description": "Entry to the native QPC limiter"
+ },
+ {
+  "address": "0x434a18",
+  "bytes": "e8 a3 fb ff ff 8b 55 cc c6",
+  "description": "Native Present and frame counter reset"
+ },
+ {
+  "address": "0x42fe48",
+  "bytes": "8b 55 fc 8b 45 fc 8b 48 1c ff 52 04",
+  "description": "Draw chain dispatch: node, argument, fastcall"
+ },
+ {
+  "address": "0x44f049",
+  "bytes": "8b 55 0c 83 e2 01 85 d2 74 68",
+  "description": "DrawInner selects pixel snapping"
+ },
+ {
+  "address": "0x44f059",
+  "bytes": "d9 fc",
+  "description": "DrawInner quad snapping: frndint (x0)"
+ },
+ {
+  "address": "0x44f067",
+  "bytes": "d9 fc",
+  "description": "DrawInner quad snapping: frndint (x1)"
+ },
+ {
+  "address": "0x44f075",
+  "bytes": "d9 fc",
+  "description": "DrawInner quad snapping: frndint (y0)"
+ },
+ {
+  "address": "0x44f083",
+  "bytes": "d9 fc",
+  "description": "DrawInner quad snapping: frndint (y1)"
+ },
+ {
+  "address": "0x41abfe",
+  "bytes": "8b 55 fc 81 c2 4c 02 00 00 a1 08 e4 4b 00",
+  "description": "Focus effect takes the player's position"
+ },
+ {
+  "address": "0x44f56c",
+  "bytes": "e8 1f 01 00 00",
+  "description": "DrawInner copies the assembled quad into the batch"
+ },
+ {
+  "address": "0x40795b",
+  "bytes": "e8 50 09 00 00",
+  "description": "Stage::RenderObjects builds the view matrices"
+ },
+ {
+  "address": "0x439274",
+  "bytes": "66 a3 d8 5a 57 00",
+  "description": "Native replay FPS sample, separate from the FPS text"
+ },
+ {
+  "address": "0x437ca8",
+  "bytes": "83 a0 cc e4 02 00 00",
+  "description": "Supervisor resets the cached ANM texture"
+ },
+ {
+  "address": "0x430b50",
+  "bytes": "55 8b ec 81 ec 08 01 00 00",
+  "description": "Controller::GetInput entry"
+ },
+ {
+  "address": "0x43f37b",
+  "bytes": "d8 88 f0 23 00 00 d8 0d c8 5a 57 00",
+  "description": "Player movement uses the character and engine multipliers"
+ }
+]

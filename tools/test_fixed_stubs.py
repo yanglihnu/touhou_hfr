@@ -7,7 +7,8 @@ from unicorn.x86_const import (
     UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RDI, UC_X86_REG_RSI,
     UC_X86_REG_R13, UC_X86_REG_RIP, UC_X86_REG_RSP,
     UC_X86_REG_XMM6, UC_X86_REG_XMM7,
-    UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R12, UC_X86_REG_R15, UC_X86_REG_EFLAGS,
+    UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9,
+    UC_X86_REG_R12, UC_X86_REG_R15, UC_X86_REG_EFLAGS,
     UC_X86_REG_XMM1, UC_X86_REG_XMM2,
 )
 
@@ -236,6 +237,36 @@ for minor in (0, 1):
         assert uc.reg_read(UC_X86_REG_RAX) == 5
         assert uc.reg_read(UC_X86_REG_RDX) == LASER + 0xc
     assert uc.reg_read(UC_X86_REG_RSP) == 0x100800
+
+# --- C2: laser graze flag (`sete al; mov [rsp+0x28],al`) cleared on minor passes ----------
+# On a major pass (minor=0), [rsp+0x28] reflects ZF from the preceding `cmp [rbx-8],eax`.
+# On a minor pass (minor=1), [rsp+0x28] is forced to 0 even when ZF=1 so laser graze stays
+# at 60 Hz while lethal CheckLaserHit still runs on every sub-step.
+for minor in (0, 1):
+    for zf in (0, 1):
+        uc, _ = projectile_machine(minor)
+        uc.mem_write(0x100800 + 0x28, b"\xaa")
+        uc.reg_write(UC_X86_REG_EFLAGS, 0x40 if zf else 0x00)
+        uc.reg_write(UC_X86_REG_RAX, 0x12345600 | (0x00 if zf else 0xff))
+        for r, v in (
+            (UC_X86_REG_RBX, LASER),
+            (UC_X86_REG_RCX, 0x11112222),
+            (UC_X86_REG_RDX, 0x33334444),
+            (UC_X86_REG_R8,  0x55556666),
+            (UC_X86_REG_R9,  0x77778888),
+        ):
+            uc.reg_write(r, v)
+        uc.emu_start(base + 0x11876, base + 0x1187d, count=30)
+        want = 1 if (minor == 0 and zf == 1) else 0
+        assert uc.reg_read(UC_X86_REG_RIP) == base + 0x1187d
+        assert uc.reg_read(UC_X86_REG_RSP) == 0x100800
+        assert uc.mem_read(0x100800 + 0x28, 1)[0] == want, (minor, zf, want)
+        assert (uc.reg_read(UC_X86_REG_RAX) & 0xff) == want, (minor, zf, want)
+        assert uc.reg_read(UC_X86_REG_RBX) == LASER
+        assert uc.reg_read(UC_X86_REG_RCX) == 0x11112222
+        assert uc.reg_read(UC_X86_REG_RDX) == 0x33334444
+        assert uc.reg_read(UC_X86_REG_R8)  == 0x55556666
+        assert uc.reg_read(UC_X86_REG_R9)  == 0x77778888
 
 print("PASS: emitted projectile relays scale motion, and gate the switch, counters, timers and lasers")
 

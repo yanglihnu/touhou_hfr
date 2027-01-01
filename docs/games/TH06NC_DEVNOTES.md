@@ -1416,3 +1416,15 @@ frame wait (`0x3db06`, to `0x3db50`). Three profile fields cover it:
 Verified statically: all 31 signatures match the new executable, every dimming rule is a
 `.pdata` function entry, and the old executable still passes the old profile's 29. Played on
 Windows with both builds (2026-09-26); there is no 64-bit Wine on the test rig.
+
+## 25. Steam build 27438036
+
+The 2026-12-16 PE build has a separate update runner, draw runner, and frame finalizer.
+`src/games/th06nc_1216.c` records its executable fingerprint and 54 frozen signatures.
+The short path through the finalizer restores RBX, RDI, and R15 before its cookie check.
+
+The title and both simulation implementations use separate sprite entry points. Each
+simulation also has its own player motion and projectile callback. The relays mark the
+sites reached by the native update, so the following sub-steps use the matching player
+and projectile manager. The runtime preserves the projectile callback's native
+active-bullet count across presentation-only passes.

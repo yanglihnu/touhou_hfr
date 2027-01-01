@@ -42,8 +42,9 @@ have not been tried.
 
 ## thcrap
 
-Install both and start the game through thcrap as usual. Install order does not matter. This
-patch never changes the executable on disk, so thcrap still identifies the game by hash.
+Install both and start the game through thcrap as usual. `touhou_hfr_cn.exe` can also pick the
+local Simplified Chinese shortcut when the matching thcrap stack is available. It points
+thcrap to the verified EXE beside HFR, independent of the entry in `games.js`.
 
 With `d3d9ex=1` (default), the Direct3D object is created through 9Ex, which bypasses thcrap's
 Direct3D hooks: its translation notes and device-lost handling are skipped. Text, fonts, images

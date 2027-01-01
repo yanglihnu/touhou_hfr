@@ -1,6 +1,19 @@
 /* ------------------------------------------------------------------ frame limiter */
 static LARGE_INTEGER g_qpf;
-static double now_s(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (double)t.QuadPart / (double)g_qpf.QuadPart; }
+static double now_s(void) {
+    if (!g_qpf.QuadPart) QueryPerformanceFrequency(&g_qpf);
+    if (!g_qpf.QuadPart) return 0.0;
+    LARGE_INTEGER t; QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)g_qpf.QuadPart;
+}
+static size_t append_vfmt(char* buf, size_t cap, size_t pos, const char* fmt, ...) {
+    if (pos >= cap) return cap ? cap - 1 : 0;
+    va_list ap; va_start(ap, fmt);
+    int w = vsnprintf(buf + pos, cap - pos, fmt, ap);
+    va_end(ap);
+    if (w <= 0) return pos;
+    return pos + (size_t)w < cap ? pos + (size_t)w : cap - 1;
+}
 /* What the clock this file measures with is actually worth on this machine: the counter's
    frequency, the smallest step it was seen to take between back-to-back reads, and the
    kernel timer resolution in force (whether timeBeginPeriod(1) took). A log full of
@@ -14,10 +27,11 @@ static HWND g_wnd;   /* window.c */
    to that monitor by the compositor. */
 static BOOL CALLBACK monitor_line(HMONITOR m, HDC dc, LPRECT r, LPARAM p) {
     (void)dc; (void)r; char* line = (char*)p; size_t n = strlen(line);
+    if (n >= 699) return TRUE;
     MONITORINFOEXA mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi; if (!GetMonitorInfoA(m, (MONITORINFO*)&mi)) return TRUE;
     DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm; int hz = EnumDisplaySettingsA(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) ? (int)dm.dmDisplayFrequency : 0;
     HWND w = g_wnd; HMONITOR wm = w ? MonitorFromWindow(w, MONITOR_DEFAULTTONULL) : NULL;
-    snprintf(line + n, 600 - n, " %s %ld,%ld %ldx%ld %d Hz%s%s;", mi.szDevice, (long)mi.rcMonitor.left, (long)mi.rcMonitor.top, (long)(mi.rcMonitor.right - mi.rcMonitor.left), (long)(mi.rcMonitor.bottom - mi.rcMonitor.top), hz, (mi.dwFlags & MONITORINFOF_PRIMARY) ? " primary" : "", wm == m ? " (the window's)" : "");
+    append_vfmt(line, 700, n, " %s %ld,%ld %ldx%ld %d Hz%s%s;", mi.szDevice, (long)mi.rcMonitor.left, (long)mi.rcMonitor.top, (long)(mi.rcMonitor.right - mi.rcMonitor.left), (long)(mi.rcMonitor.bottom - mi.rcMonitor.top), hz, (mi.dwFlags & MONITORINFOF_PRIMARY) ? " primary" : "", wm == m ? " (the window's)" : "");
     return TRUE;
 }
 static void monitor_probe(void) {
@@ -49,7 +63,7 @@ static void compat_probe(void) {
             char path[MAX_PATH] = ""; if (!GetModuleFileNameA(hs[i], path, sizeof path)) continue;
             if (wl && _strnicmp(path, windir, wl) == 0) continue;
             const char* b = strrchr(path, '\\'); b = b ? b + 1 : path;
-            n += snprintf(line + n, sizeof line - n, " %s", b);
+            n = append_vfmt(line, sizeof line, n, " %s", b);
         }
     }
     LOG("%s", line);
@@ -75,7 +89,7 @@ static void thread_probe(double window) {
     if (windows == 1 || windows == 4) monitor_probe();
     DWORD_PTR pmask = 0, smask = 0; GetProcessAffinityMask(GetCurrentProcess(), &pmask, &smask);
     DWORD_PTR tmask = SetThreadAffinityMask(GetCurrentThread(), pmask); if (tmask) SetThreadAffinityMask(GetCurrentThread(), tmask);
-    char line[600]; int n = snprintf(line, sizeof line, "threads: process affinity %08lx of %08lx, this thread %08lx priority %d, class %lu;", (unsigned long)pmask, (unsigned long)smask, (unsigned long)tmask, GetThreadPriority(GetCurrentThread()), (unsigned long)GetPriorityClass(GetCurrentProcess()));
+    char line[600]; size_t n = append_vfmt(line, sizeof line, 0, "threads: process affinity %08lx of %08lx, this thread %08lx priority %d, class %lu;", (unsigned long)pmask, (unsigned long)smask, (unsigned long)tmask, GetThreadPriority(GetCurrentThread()), (unsigned long)GetPriorityClass(GetCurrentProcess()));
     static struct { DWORD tid; ULONGLONG cpu; } seen[64]; static int nseen;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap != INVALID_HANDLE_VALUE) {
@@ -89,7 +103,7 @@ static void thread_probe(double window) {
             ULONGLONG prev = i < nseen ? seen[i].cpu : cpu;
             if (i == nseen && nseen < 64) { seen[nseen].tid = te.th32ThreadID; seen[nseen].cpu = cpu; nseen++; } else if (i < nseen) seen[i].cpu = cpu;
             double pct = window > 0 ? (double)(cpu - prev) / 1e7 / window * 100.0 : 0;
-            if (n < (int)sizeof line - 40 && (pct >= 1.0 || te.th32ThreadID == GetCurrentThreadId())) n += snprintf(line + n, sizeof line - n, " %lu%s prio %d %.0f%%", (unsigned long)te.th32ThreadID, te.th32ThreadID == GetCurrentThreadId() ? "(main)" : "", prio, pct);
+            if (n < sizeof line - 40 && (pct >= 1.0 || te.th32ThreadID == GetCurrentThreadId())) n = append_vfmt(line, sizeof line, n, " %lu%s prio %d %.0f%%", (unsigned long)te.th32ThreadID, te.th32ThreadID == GetCurrentThreadId() ? "(main)" : "", prio, pct);
         }
         CloseHandle(snap);
     }
@@ -102,24 +116,24 @@ static IDirect3DSwapChain9* g_swap; static int g_own_present;   /* scaler.c */
 static const GUID g_iid_swapchain9ex = { 0x91886caf, 0x1c3d, 0x4d2e, { 0xa0, 0xab, 0x3e, 0x4c, 0x7d, 0x8d, 0x33, 0x03 } };
 static void present_probe(double window) {
     static int windows; if (windows++ >= 12) return;
-    char line[400]; int n = snprintf(line, sizeof line, "screen:");
+    char line[400]; size_t n = append_vfmt(line, sizeof line, 0, "screen:");
     DWM_TIMING_INFO ti; memset(&ti, 0, sizeof ti); ti.cbSize = sizeof ti;
     static ULONGLONG last_frames, last_dropped, last_refresh; static int have;
     if (SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti))) {
         double rate = ti.rateCompose.uiDenominator ? (double)ti.rateCompose.uiNumerator / ti.rateCompose.uiDenominator : 0;
-        if (have) n += snprintf(line + n, sizeof line - n, " DWM composes at %.1f Hz, %.0f compositions/s, %llu frames missed, %llu refreshes/s in the window;", rate, (double)(ti.cFrame - last_frames) / window, (unsigned long long)(ti.cFramesDropped - last_dropped), (unsigned long long)((ti.cRefresh - last_refresh) / (ULONGLONG)(window > 0 ? window : 1)));
+        if (have) n = append_vfmt(line, sizeof line, n, " DWM composes at %.1f Hz, %.0f compositions/s, %llu frames missed, %llu refreshes/s in the window;", rate, (double)(ti.cFrame - last_frames) / window, (unsigned long long)(ti.cFramesDropped - last_dropped), (unsigned long long)((ti.cRefresh - last_refresh) / (ULONGLONG)(window > 0 ? window : 1)));
         last_frames = ti.cFrame; last_dropped = ti.cFramesDropped; last_refresh = ti.cRefresh; have = 1;
-    } else n += snprintf(line + n, sizeof line - n, " no DWM timing;");
+    } else n = append_vfmt(line, sizeof line, n, " no DWM timing;");
     if (g_own_present && g_swap) {
         IDirect3DSwapChain9Ex* ex = NULL;
         if (SUCCEEDED(g_swap->lpVtbl->QueryInterface(g_swap, &g_iid_swapchain9ex, (void**)&ex)) && ex) {
             D3DPRESENTSTATS ps; static UINT lp, lpr, lsr; static int have2;
             if (SUCCEEDED(ex->lpVtbl->GetPresentStats(ex, &ps))) {
-                if (have2) n += snprintf(line + n, sizeof line - n, " chain: %u presents, shown on %u refreshes, %u refreshes elapsed", ps.PresentCount - lp, ps.PresentRefreshCount - lpr, ps.SyncRefreshCount - lsr);
+                if (have2) n = append_vfmt(line, sizeof line, n, " chain: %u presents, shown on %u refreshes, %u refreshes elapsed", ps.PresentCount - lp, ps.PresentRefreshCount - lpr, ps.SyncRefreshCount - lsr);
                 lp = ps.PresentCount; lpr = ps.PresentRefreshCount; lsr = ps.SyncRefreshCount; have2 = 1;
-            } else n += snprintf(line + n, sizeof line - n, " chain: no present statistics");
+            } else n = append_vfmt(line, sizeof line, n, " chain: no present statistics");
             ex->lpVtbl->Release(ex);
-        } else n += snprintf(line + n, sizeof line - n, " chain: not 9Ex");
+        } else n = append_vfmt(line, sizeof line, n, " chain: not 9Ex");
     }
     LOG("%s", line);
 }
@@ -181,7 +195,7 @@ static int update_only_tick(void) {
    (fps=60 on a 144 Hz screen asks for stock logic shown at 144 Hz), and when the game is
    paused or between stages and the simulation is not running at all. */
 static unsigned g_stat_repeat_frames;
-static uint64_t g_stat_ticks_run_prev;
+static long long g_stat_ticks_run_prev;
 
 /* The tick counter restarts when a replay begins or ends, so the difference across a window
    that contains one of those goes negative -- and a log that reports -2936 ticks/s is a log
@@ -228,9 +242,9 @@ static void limiter_stats(double now) {
                 g_span_max[0] * 1000.0, g_span_max[1] * 1000.0, g_span_max[2] * 1000.0, g_span_max[3] * 1000.0,
                 g_gap_hist[0], g_gap_hist[1], g_gap_hist[2], g_gap_hist[3], g_gap_hist[4], g_gap_hist[5], g_gap_hist[6]);
         g_gap_inside_max = g_gap_outside_max = 0; g_gap_inside_long = g_gap_outside_long = 0; memset(g_span_max, 0, sizeof g_span_max); memset(g_gap_hist, 0, sizeof g_gap_hist);
-        if (g_stat_joy_polls) { LOG("joystick: %u real polls, longest %.1f ms (on our thread)", g_stat_joy_polls, g_stat_joy_max * 1000.0); g_stat_joy_polls = 0; g_stat_joy_max = 0; }
-        { static int probed; if (!probed) { probed = 1; clock_probe(); if (cfg.debug) sampler_start(); }
-          if (cfg.debug) { thread_probe(now - g_stat_last); present_probe(now - g_stat_last); if (g_sampler_thread) sampler_report(); } }
+        { unsigned jp = 0; double jmax = 0.0; joy_stats_take(&jp, &jmax); if (jp) LOG("joystick: %u real polls, longest %.1f ms (on our thread)", jp, jmax * 1000.0); }
+        { static int probed; if (!probed) { probed = 1; clock_probe(); }
+          if (cfg.debug) { if (!g_sampler_thread) sampler_start(); thread_probe(now - g_stat_last); present_probe(now - g_stat_last); if (g_sampler_thread) sampler_report(); } }
         { static unsigned last_done, last_redone; if (g_stat_tex_done != last_done || g_stat_tex_redone != last_redone) { LOG("textures: %u upscaled, %u redone after a rewrite, %u MB", g_stat_tex_done, g_stat_tex_redone, (unsigned)(g_tex_bytes >> 20)); last_done = g_stat_tex_done; last_redone = g_stat_tex_redone; } }
         g_stat_last = now; g_stat_ticks = 0; g_stat_sub_calls = g_stat_frame_calls = g_stat_long = g_stat_vlong = g_stat_catchup = g_stat_skipped = 0; g_stat_ticks_run_last = g_ticks_run;
         g_stat_subtick_polls = g_stat_subtick_applied = 0; g_stat_repeat_frames = 0;

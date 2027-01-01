@@ -69,12 +69,24 @@ static void dim_trace(IDirect3DDevice9* dev, const char* what, UINT prims, DWORD
  * C call keep everything but EAX/ECX/EDX, which the copied bytes reload; every supported
  * game's dispatch has that shape. */
 static void __cdecl __attribute__((force_align_arg_pointer)) dim_at_callback(void);
-static void __cdecl __attribute__((force_align_arg_pointer)) dim_vm_enter(uint32_t caller);
+static int __cdecl __attribute__((force_align_arg_pointer)) dim_vm_enter(uint32_t caller);
 static uint32_t __cdecl __attribute__((force_align_arg_pointer)) dim_vm_exit(void);
 static volatile const uint8_t* g_vm;       /* the sprite VM being drawn */
 static volatile uint32_t g_vm_return;      /* where the exit stub sends the VM draw's caller */
 static void (*g_dim_flush)(void);          /* the batch flush, callable from C (keeps the callee-saved registers) */
-static uint32_t g_vm_callers[32]; static int g_vm_depth;   /* the wrapped VM draws in progress (children re-enter it) */
+static int g_dim_flush_enabled;            /* 0 when all dim_* == 0 and !debug: skip forced batch flushes */
+static int dim_any_enabled(void) {
+    for (int i = 0; i < DIM_COUNT; ++i) if (cfg.dim[i] > 0) return 1;
+    return 0;
+}
+static void dim_update_flush_flag(void) { g_dim_flush_enabled = dim_any_enabled() || cfg.debug; }
+/* Children can re-enter the wrapped VM draw. Restore each position and class on its own return. */
+static struct VmDrawFrame {
+    uint32_t caller;
+    int prev_class;
+    struct SpritePositionOverride position;
+} g_vm_draws[32];
+static int g_vm_depth;
 static void dim_vm_trace(const char* anm, int layer, int script);
 static int dim_classify(const char* anm, int layer, int script);
 static void dim_install(void) {
@@ -83,7 +95,11 @@ static void dim_install(void) {
     if (!at) return;
     if (n < 5 || n > 16 || (node == 4 && !g_game->draw.emit_node) || freg == 4 || !g_game->draw.flush_fn || !g_game->draw.flush_this) { LOG("dimming: the profile's draw description is unusable"); return; }
     if (!site_expected(at, n)) return;
+    dim_update_flush_flag();
     uint8_t* flush = g_p;
+    /* Skip forced batch flushes entirely when no dimming or debug trace is active. */
+    E(0x83, 0x3D); E32((uint32_t)(uintptr_t)&g_dim_flush_enabled); E(0x00);                      /* cmp dword [g_dim_flush_enabled],0 */
+    E(0x75, 0x01, 0xC3);                                                                         /* jne +1; ret */
     E(0x50 | freg); E(0x8B, 0x05 | (freg << 3)); E32((uint32_t)g_game->draw.flush_this);   /* push reg; mov reg,[flush_this] */
     ECALL(g_game->draw.flush_fn); E(0x58 | freg); E(0xC3);                                      /* call flush_fn; pop reg; ret */
     STUB_BEGIN();
@@ -135,8 +151,10 @@ static void dim_install(void) {
         E(0x50, 0x51, 0x52);                                                                     /* push eax; push ecx; push edx */
         E(0xFF, 0x74, 0x24, 0x0C);                                                               /* push [esp+12]: the caller's address */
         ECALL((uintptr_t)dim_vm_enter); E(0x83, 0xC4, 0x04);                                     /* call; add esp,4 */
-        E(0x5A, 0x59, 0x58);                                                                     /* pop edx; pop ecx; pop eax */
-        E(0xC7, 0x04, 0x24); E32((uint32_t)(uintptr_t)exit);                                     /* mov dword [esp],exit */
+        E(0x85, 0xC0);                                                                           /* test eax,eax (1 = pushed frame) */
+        E(0x5A, 0x59, 0x58);                                                                     /* pop edx; pop ecx; pop eax (preserves ZF) */
+        E(0x74, 0x07);                                                                           /* jz +7: stack full, keep original return address */
+        E(0xC7, 0x04, 0x24); E32((uint32_t)(uintptr_t)exit);                                     /* mov dword [esp],exit (7 bytes) */
         ECOPY(vd, vn); EJMP(vd + vn);
         stub_end();
         site_hook(vd, vn);
@@ -150,11 +168,18 @@ static void dim_install(void) {
    the profile's vm_anm_off/vm_layer_off and the rules were found. */
 static void dim_vm_trace(const char* anm, int layer, int script) {
     if (g_dim_trace_frames <= 0 || !cfg.debug) return;
-    if (g_vm_since_n < (int)sizeof g_vm_since - 40) g_vm_since_n += snprintf(g_vm_since + g_vm_since_n, sizeof g_vm_since - g_vm_since_n, " %s:%d/%d", anm ? anm : "?", layer, script);
+    if (g_vm_since_n < (int)sizeof g_vm_since - 40) {
+        int w = snprintf(g_vm_since + g_vm_since_n, sizeof g_vm_since - (size_t)g_vm_since_n, " %s:%d/%d", anm ? anm : "?", layer, script);
+        if (w > 0) g_vm_since_n += (w < (int)sizeof g_vm_since - g_vm_since_n) ? w : (int)sizeof g_vm_since - 1 - g_vm_since_n;
+    }
     static int per_prio, last_prio = -2; if (g_draw_prio != last_prio) { last_prio = g_draw_prio; per_prio = 0; }
-    if (per_prio++ < 3 && cfg.debug < 2) {   /* debug=2 traces often and skips the word dumps */
-        const uint32_t* w = (const uint32_t*)g_vm; char line[3000]; int n = 0;
-        for (int i = 0; i < 300; ++i) n += snprintf(line + n, sizeof line - n, " %08x", (unsigned)w[i]);
+    if (per_prio++ < 3 && cfg.debug < 2 && g_vm && mem_readable((const void*)g_vm, 300 * 4)) {   /* debug=2 traces often and skips the word dumps */
+        const uint32_t* w = (const uint32_t*)g_vm; char line[3000]; line[0] = 0; int n = 0;
+        for (int i = 0; i < 300 && n < (int)sizeof line - 12; ++i) {
+            int k = snprintf(line + n, sizeof line - (size_t)n, " %08x", (unsigned)w[i]);
+            if (k <= 0 || k >= (int)sizeof line - n) break;
+            n += k;
+        }
         LOG("draw      vm words:%s", line);
         /* which of its words points at a loaded ANM (slot index, then the file name)? */
         for (int i = 0; i < 300; ++i) {
@@ -276,10 +301,18 @@ static int dim_classify(const char* anm, int layer, int script) {
    flushed before it if something else is pending, and after it always, so that quads from
    draw paths the wrap does not see (a manager building quads itself, a VM drawn through
    another entry) can never share a faded draw call. Unclassified VMs batch as the game likes. */
-static void __cdecl __attribute__((force_align_arg_pointer)) dim_vm_enter(uint32_t caller) {
-    if (g_vm_depth < 32) g_vm_callers[g_vm_depth] = caller;
-    g_vm_depth++;
-    if (!g_vm || g_draw_prio < 0) return;
+static int __cdecl __attribute__((force_align_arg_pointer)) dim_vm_enter(uint32_t caller) {
+    if (g_vm_depth >= 32) return 0;   /* leave [esp] intact so the VM draw returns directly to caller */
+    struct VmDrawFrame* draw = &g_vm_draws[g_vm_depth++];
+    draw->caller = caller;
+    draw->prev_class = g_batch_class;
+    draw->position.entry = NULL;
+    if (!g_vm || g_draw_prio < 0) return 1;
+    sprite_position_begin((const uint8_t*)g_vm, &draw->position);
+    g_frame_vms++;
+    /* Fast path: when no dimming is enabled and debug trace/census is off, skip ANM lookup,
+       rule matching and batch flushing completely so sprite batching stays intact. */
+    if (!dim_any_enabled() && !cfg.debug) return 1;
     const char* anm = NULL; int layer = -1, script = -1;
     if (g_game->draw.anm_name) anm = g_game->draw.anm_name((const uint8_t*)g_vm);
     else if (g_game->draw.vm_anm_off) { const uint8_t* al = *(const uint8_t* const*)(g_vm + g_game->draw.vm_anm_off); if (al) anm = (const char*)al + 4; }
@@ -289,24 +322,32 @@ static void __cdecl __attribute__((force_align_arg_pointer)) dim_vm_enter(uint32
     }
     if (g_game->draw.vm_layer_off) layer = *(const int*)(g_vm + g_game->draw.vm_layer_off);
     if (g_game->draw.vm_script_off) script = *(const uint16_t*)(g_vm + g_game->draw.vm_script_off);
-    dim_vm_trace(anm, layer, script); g_frame_vms++;
+    dim_vm_trace(anm, layer, script);
     int cls = dim_classify(anm, layer, script);
     dim_census(g_draw_prio, anm, layer, cls);
-    if (cls == g_batch_class) return;
-    g_dim_flush(); g_frame_flushes++;
+    /* Only force a batch flush when this class is actually faded. */
+    if (cls >= 0 && cls < DIM_COUNT && cfg.dim[cls] <= 0) cls = DIM_NONE;
+    if (cls == g_batch_class) return 1;
+    if (g_dim_flush) { g_dim_flush(); g_frame_flushes++; }
     g_batch_class = cls;
+    return 1;
 }
 static uint32_t __cdecl __attribute__((force_align_arg_pointer)) dim_vm_exit(void) {
-    uint32_t caller = g_vm_depth > 0 && g_vm_depth <= 32 ? g_vm_callers[g_vm_depth - 1] : 0;
-    if (g_vm_depth > 0) g_vm_depth--;
-    if (g_vm_depth == 0 && g_batch_class != DIM_NONE) { g_dim_flush(); g_frame_flushes++; g_batch_class = DIM_NONE; }
-    return caller;
+    if (g_vm_depth <= 0) return 0;
+    struct VmDrawFrame* draw = &g_vm_draws[--g_vm_depth];
+    sprite_position_end(&draw->position);
+    if (g_batch_class != draw->prev_class) {
+        if (g_dim_flush) { g_dim_flush(); g_frame_flushes++; }
+        g_batch_class = draw->prev_class;
+    }
+    return draw->caller;
 }
 static int g_iscale_active; /* defined in backends/d3d9.c; tentative declaration for dim_background_rect */
 /* Reset the per-frame background-dim one-shot guard so a split-screen game (TH09) can dim
    each playfield viewport in turn during the same draw pass. */
 static void dim_reset_frame_done(void) { g_dim_frame_done = 0; }
 static void dim_draw_quad(IDirect3DDevice9* dev, float x0, float y0, float x1, float y1, const D3DVIEWPORT9* vp_override) {
+    if (!g_dim_state) return;
     int pct = cfg.dim[DIM_BACKGROUND] > 100 ? 100 : cfg.dim[DIM_BACKGROUND];
     DWORD colour = (DWORD)(pct * 255 / 100) << 24;
     struct { float x, y, z, rhw; DWORD c; } v[4] = {
@@ -360,7 +401,11 @@ static void __cdecl __attribute__((force_align_arg_pointer)) dim_at_callback(voi
         LOG("draw      callback prio %d fn %08x", g_draw_prio, (unsigned)*(const uint32_t*)((const uint8_t*)g_draw_node + 8));
     dim_census_callback_end();
     g_cb_prio = g_draw_prio; g_cb_draws_at_entry = g_frame_draws; g_cb_vms_at_entry = g_frame_vms;
-    g_batch_class = g_draw_prio >= 0 ? dim_classify(NULL, -1, -1) : DIM_NONE;   /* the batch was just flushed */
+    {
+        int cls = (g_draw_prio >= 0 && dim_any_enabled()) ? dim_classify(NULL, -1, -1) : DIM_NONE;
+        if (cls >= 0 && cls < DIM_COUNT && cfg.dim[cls] <= 0) cls = DIM_NONE;
+        g_batch_class = cls;
+    }
     if (cfg.dim[DIM_BACKGROUND] <= 0 || !g_dim_available || g_dim_frame_done || !g_dev) return;
     if (g_draw_prio < g_game->draw.world_prio || !dim_in_game()) return;
     IDirect3DDevice9* dev = g_dev;
@@ -383,6 +428,7 @@ static void dim_fade_vertices(uint8_t* verts, UINT count, UINT stride, DWORD fvf
 static void dim_release(void) { SAFE_RELEASE(g_dim_state); }
 static void dim_init(IDirect3DDevice9* dev) {
     dim_release();
+    dim_update_flush_flag();
     if (!g_dim_available) return;
-    if (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_dim_state))) { g_dim_state = NULL; LOG("dimming: no state block; the game's state may be disturbed"); }
+    if (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_dim_state))) { g_dim_state = NULL; LOG("dimming: no state block; background dimming disabled to preserve game state"); }
 }

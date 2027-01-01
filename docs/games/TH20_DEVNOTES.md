@@ -31,7 +31,13 @@ Everything else — the stage, enemies' logic, bombs, effects, the interface —
 Tested under Wine only: a recording and its playback agree on every frame of the desync trace
 at 120 Hz and at 144 Hz, with and without sub-tick input, and a copy of the executable rebased
 to `0x1400000` installs and plays. On Windows it has been played by the project's owner and
-reported working, graze switch included; the automated Windows tests have not been run on it.
+reported working, graze switch included.
+
+Windows testing on Steam build `19424574` covered the stock-language Steam launch and the
+prepared 2025-09-06 Simplified Chinese stack. Both verified 75 runtime signatures. The Chinese
+launch opened and closed the F11 menu, then reached Stage 1 and loaded the translated HUD and
+dialogue data. During movement and shooting it presented at 157.78–159.40 FPS on a 160 Hz display.
+See the [TH20 installation instructions](../../README.md#touhou-20).
 
 ## 3. What is new for the runtime
 

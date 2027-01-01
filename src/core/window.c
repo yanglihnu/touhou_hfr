@@ -182,16 +182,18 @@ static LRESULT CALLBACK hfr_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(lp) != HTCLIENT && !g_borderless_active)
             return DefWindowProcA(h, msg, wp, lp);
         break;
-    case WM_GETMINMAXINFO:
-        if (g_native_w > 0) {
+    case WM_GETMINMAXINFO: {
+        int bw = g_game_w > 0 ? g_game_w : g_native_w, bh = g_game_h > 0 ? g_game_h : g_native_h;
+        if (bw > 0) {
             MINMAXINFO* mm = (MINMAXINFO*)lp;
-            RECT r = { 0, 0, g_native_w / 4, g_native_h / 4 };
+            RECT r = { 0, 0, bw / 4, bh / 4 };
             AdjustWindowRect(&r, (DWORD)GetWindowLongA(h, GWL_STYLE), FALSE);
             mm->ptMinTrackSize.x = r.right - r.left;
             mm->ptMinTrackSize.y = r.bottom - r.top;
             return 0;
         }
         break;
+    }
     default: break;
     }
     return g_orig_wndproc ? CallWindowProcA(g_orig_wndproc, h, msg, wp, lp) : DefWindowProcA(h, msg, wp, lp);
@@ -212,7 +214,8 @@ static int g_window_scaled;           /* the startup size has been applied */
    or 3x request on a small screen still lands somewhere sensible. Takes effect through the
    ordinary resize path: WM_SIZE arrives, the presentation chain follows. */
 static void window_apply_scale(int percent) {
-    if (!g_wnd || g_native_w <= 0 || g_native_h <= 0) return;
+    int bw = g_game_w > 0 ? g_game_w : g_native_w, bh = g_game_h > 0 ? g_game_h : g_native_h;
+    if (!g_wnd || bw <= 0 || bh <= 0) return;
     HMONITOR m = MonitorFromWindow(g_wnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi; mi.cbSize = sizeof mi;
     RECT work;
@@ -225,14 +228,14 @@ static void window_apply_scale(int percent) {
     int maxw = (work.right - work.left) - padx, maxh = (work.bottom - work.top) - pady;
     int cw, ch;
     if (percent < 0) {
-        int k = maxw / g_native_w; if (maxh / g_native_h < k) k = maxh / g_native_h;
+        int k = maxw / bw; if (maxh / bh < k) k = maxh / bh;
         if (k < 1) k = 1;
-        cw = g_native_w * k; ch = g_native_h * k;
+        cw = bw * k; ch = bh * k;
     } else {
-        cw = (int)((long long)g_native_w * percent / 100); ch = (int)((long long)g_native_h * percent / 100);
+        cw = (int)((long long)bw * percent / 100); ch = (int)((long long)bh * percent / 100);
     }
-    if (cw < g_native_w / 4) cw = g_native_w / 4;
-    if (ch < g_native_h / 4) ch = g_native_h / 4;
+    if (cw < bw / 4) cw = bw / 4;
+    if (ch < bh / 4) ch = bh / 4;
     if (cw > maxw || ch > maxh) {   /* keep the aspect, fit the work area */
         double s = (double)maxw / cw; if ((double)maxh / ch < s) s = (double)maxh / ch;
         cw = (int)(cw * s); ch = (int)(ch * s);
@@ -254,7 +257,7 @@ static LONG g_hfr_saved_style;
 static void window_hfr_fullscreen(int on) {
     if (!g_wnd || on == g_hfr_fullscreen) return;
     if (on) {
-        g_hfr_saved_style = GetWindowLongA(g_wnd, GWL_STYLE); g_hfr_style_saved = 1;
+        g_hfr_saved_style = GetWindowLongA(g_wnd, GWL_STYLE) & ~(LONG)WS_MAXIMIZE; g_hfr_style_saved = 1;
         LONG popup = (g_hfr_saved_style & ~(LONG)(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP;
         SetWindowLongA(g_wnd, GWL_STYLE, popup);
         g_hfr_fullscreen = 1;            /* window_enforce covers the monitor from here */
@@ -269,7 +272,8 @@ static void window_hfr_fullscreen(int on) {
    preset the screen cannot hold is skipped rather than clamped into a near-fullscreen. */
 static void window_cycle_size(void) {
     static const int presets[] = { 100, 150, 200 };
-    if (!g_wnd || g_native_w <= 0) return;
+    int bw = g_game_w > 0 ? g_game_w : g_native_w, bh = g_game_h > 0 ? g_game_h : g_native_h;
+    if (!g_wnd || bw <= 0 || bh <= 0) return;
     LONG style = GetWindowLongA(g_wnd, GWL_STYLE);
     int game_fullscreen = !(style & WS_CAPTION) && (style & WS_POPUP) && !g_hfr_fullscreen;
     if (game_fullscreen) return;                 /* the game's own exclusive request: not ours to cycle */
@@ -286,7 +290,7 @@ static void window_cycle_size(void) {
     RECT frame = { 0, 0, 0, 0 }; AdjustWindowRect(&frame, (DWORD)style, FALSE);
     int maxw = (work.right - work.left) - (frame.right - frame.left), maxh = (work.bottom - work.top) - (frame.bottom - frame.top);
     for (size_t i = 0; i < sizeof presets / sizeof *presets; ++i) {
-        int pw = g_native_w * presets[i] / 100, ph = g_native_h * presets[i] / 100;
+        int pw = bw * presets[i] / 100, ph = bh * presets[i] / 100;
         if (pw > cw + 8 && pw <= maxw && ph <= maxh) {   /* the next one up that still fits */
             cfg.window_scale = presets[i];
             window_apply_scale(cfg.window_scale);
@@ -310,13 +314,21 @@ static void window_enforce(void) {
     int game_fullscreen = !(style & WS_CAPTION) && (style & WS_POPUP) && !g_hfr_fullscreen;
     int want_borderless = g_hfr_fullscreen || (cfg.fullscreen_mode == FS_BORDERLESS && game_fullscreen);
     if (want_borderless) {
+        int style_changed = 0;
+        if (g_hfr_fullscreen) {
+            LONG popup = (style & ~(LONG)(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_MAXIMIZE)) | WS_POPUP;
+            if (popup != style) {
+                SetWindowLongA(g_wnd, GWL_STYLE, popup);
+                style_changed = 1;
+            }
+        }
         RECT m; monitor_rect(g_wnd, &m);
         RECT cur; GetWindowRect(g_wnd, &cur);
         if (!g_borderless_active) {
             g_borderless_active = 1;
             LOG("window: borderless fullscreen %ldx%ld", m.right - m.left, m.bottom - m.top);
         }
-        if (memcmp(&cur, &m, sizeof m)) {
+        if (style_changed || memcmp(&cur, &m, sizeof m)) {
             SetWindowPos(g_wnd, NULL, m.left, m.top, m.right - m.left, m.bottom - m.top,
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             g_resize_pending = 1;
@@ -381,7 +393,7 @@ static void poll_menu_key(void) {
        detection as the menu key, polled only: nothing else needs to agree about it. */
     if (cfg.size_cycle_key && g_game && !g_game->native_size_cycle && !external_mode()) {
         int cheld = (GetAsyncKeyState(cfg.size_cycle_key) & 0x8000) != 0;
-        if (menu_key_press(&g_cycle_key, cheld, focus)) window_cycle_size();
+        if (menu_key_press(&g_cycle_key, cheld, focus && !hfr_menu_typing())) window_cycle_size();
     }
     if (g_game) hfr_speed_keys_poll(&g_speed_keys, focus);
 }

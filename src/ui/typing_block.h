@@ -19,7 +19,7 @@ struct typing_block { unsigned char held_back[256]; };
    game reads, down or not: a key seen up is what ends its holding back. */
 static int typing_block_key(struct typing_block* t, int typing, int index, int down) {
     unsigned char* h = &t->held_back[index & 255];
-    if (typing) { *h = 1; return 0; }
+    if (typing) { if (down) *h = 1; return 0; }
     if (!*h) return down;
     if (!down) *h = 0;
     return 0;

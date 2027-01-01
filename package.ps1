@@ -1,5 +1,5 @@
-param([string]$Version='0.13-test',[string]$Compiler='C:\msys64\mingw32\bin\gcc.exe',
-    [switch]$IncludeExperimental64,[string]$Compiler64='C:\msys64\mingw64\bin\gcc.exe')
+param([string]$Version='0.13-test',[string]$Compiler='',
+    [switch]$IncludeExperimental64,[string]$Compiler64='')
 $ErrorActionPreference='Stop'
 if($Version -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid version'}
 & (Join-Path $PSScriptRoot 'build.ps1') -Compiler $Compiler
@@ -12,8 +12,13 @@ try {
 New-Item -ItemType Directory -Path $source -Force | Out-Null
 
 # What a player unzips: the runtime, its configuration template, the installer and the docs.
-foreach($file in @('dinput8.dll','touhou_hfr.dll','touhou_hfr.exe','touhou_hfr.ini')) {
+foreach($file in @('dinput8.dll','touhou_hfr.dll','touhou_hfr.exe','touhou_hfr_cn.exe','touhou_hfr.ini')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build/$file") -Destination $package
+}
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build/touhou_hfr_cn.ini') -PathType Leaf) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build/touhou_hfr_cn.ini') -Destination $package
+} elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'touhou_hfr_cn.ini') -PathType Leaf) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'touhou_hfr_cn.ini') -Destination $package
 }
 if($IncludeExperimental64) {
     foreach($file in @('touhou_hfr64.exe','touhou_hfr64.dll','dxgi.dll')) {
@@ -27,6 +32,12 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'shaders') -Destination $package
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $package -Recurse
 foreach($file in @('README.md','CHANGELOG.md','ARCHITECTURE.md','ADDING_A_GAME.md','install.ps1')){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $package
+}
+foreach($file in @('README_ZH.md','install_cn.ps1','setup_cn.bat')) {
+    $srcPath = Join-Path $PSScriptRoot $file
+    if (Test-Path -LiteralPath $srcPath -PathType Leaf) {
+        Copy-Item -LiteralPath $srcPath -Destination $package
+    }
 }
 # d3d8to9 is linked into the runtime; BSD-2-Clause wants its licence with the binary.
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third_party/d3d8to9/LICENSE.md') -Destination (Join-Path $package 'D3D8TO9_LICENSE.md')
@@ -47,6 +58,12 @@ foreach($file in @('build.ps1','build.sh','build64.ps1','build64.sh','test.ps1',
                    'test64.ps1','test64.sh','test-games.ps1','package.ps1','package.sh','install.ps1',
                    'touhou_hfr.ini','README.md','CHANGELOG.md','ARCHITECTURE.md','ADDING_A_GAME.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $source
+}
+foreach($file in @('install_cn.ps1','setup_cn.bat','touhou_hfr_cn.ini','README_ZH.md')) {
+    $srcPath = Join-Path $PSScriptRoot $file
+    if (Test-Path -LiteralPath $srcPath -PathType Leaf) {
+        Copy-Item -LiteralPath $srcPath -Destination $source
+    }
 }
 
 New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'releases') | Out-Null

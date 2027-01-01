@@ -29,7 +29,7 @@ Each difference is a profile field read by the shared code; none is a fork.
 | Replay load ABI | manager in EBX, filename in ECX, `0x448c40` | `th13_replay_load_entry` adapter (`push ecx; push ebx; call th13_replay_load_c@8`) |
 | Replays and scores live in `%APPDATA%` | the game chdirs into `%APPDATA%\ShanghaiAlice\th13\` around every save/load; the string is at `0x4dd0d1` (game dir string at `0x4de0d1`) | `addr.data_dir = 0x4dd0d1`; `replay_path()` prefers it when non-empty |
 | `MotionState` split into pre-step and step | pre-step (`0x4736a0`) recomputes velocity from speed/angle **times the game speed**; step (`0x473780`) adds it | **no hook** (TH12 hooks its step; here that double-scales, §6) |
-| Enemy struct reorganised | position/ids/flags in a sub-object at `+0x11ec`; every flag bit two places higher than TH12's | `th13_place_enemy`, `layout.enemy_*` (§5) |
+| Enemy struct reorganised | position/ids/flags in a sub-object at `+0x11ec`; every flag bit two places higher than TH12's | `th13_queue_enemy_sprites`, `layout.enemy_*` (§5) |
 | EnemyManager list head | `+0xb0` (TH12 `+0x68`) | `layout.enemy_list = 0xb0` |
 | Timers are 16 bytes | `prev, int, float, speed*` — the speed pointer at `+0xc` as in TH10; `Timer::tick 0x401400`, `Timer::add 0x4732c0` | nothing; the inline tick pattern (§5) finds every per-object timer |
 | D3DX | ships `d3dx9_43.dll` | `d3dx = "d3dx9_43.dll"` |
@@ -188,11 +188,14 @@ graze timer `+0x28/+0x2c` (line and curve), ex-wait counter `+0x5b4`, flags `+0x
 
 **Enemy** (list node `{enemy, next, prev}` at manager `+0xb0`): sub-object at `+0x11ec` (`in`)
 with position `in+0x44` (= enemy `+0x1230`), VM ids `in+0x120` (14 slots), sprite offsets
-`in+0x168` (float triples), parent slot of each sprite `in+0x220`, flags `in+0x4030` (= enemy
+`in+0x160` (float triples), parent slot of each sprite `in+0x220`, flags `in+0x4030` (= enemy
 `+0x521c`; `0x04000000` being deleted, `0x08000000` sprites positioned absolutely), hp
 `+0x5138`. Each case of the ECL variable getter (`0x420380`) is one field of this table. Sprite
 placement (`0x41a8a0`) is `vm.pos(+0x574) = pos + offset[i] (+ parent vm+0x3c)` with **no**
 (224,16) playfield offset: TH13 keeps enemies in playfield coordinates.
+ECL instruction 333 passes `vm+0x574` at `0x420321` to initialise an animation move. HFR
+applies its translation only around the VM draw so that this instruction starts from the native
+anchor.
 
 **AnmManager sprite quad builder** (`0x467350`, `this` = AnmManager, EAX = VM, stack arg =
 mode): adds the VM position to the four corner vertices at `0x4e47d8..0x4e4830`. When the mode
@@ -222,7 +225,8 @@ change of timer X.
 | Shot countdown timer | `0x4436b4` (9 bytes) | ticked by the logical speed on the boundary tick, untouched on minor ticks (below) |
 | Enemy hit-test guard | `0x446888` | "player state timer unchanged → no damage" replaced by the runner's float comparison across the last Player update (`g_ptf_prev` / `g_ptf_cur`), as in every game |
 | Movement residual | `movement_ftol(0x442d9b / 0x442dae, ftol 0x4971f0)` | carries the fixed-point truncation across sub-steps |
-| Death particles | `0x44341c` (`cmp [esi+0x668],3`) | once per frame on the player's timer |
+| Player life states | `0x44326c`, `0x443a93` | boundary for non-alive state dispatch and the death and stage-clear timer |
+| Death particles | `0x44341c` (`cmp [esi+0x668],3`) | first boundary at timer value 3 |
 | Option gather counter | `0x442f34` (`inc [edi+0x1469c]`) | once per frame on the player's timer |
 | Bullet wait counters | `0x40e1fa` | both decrements once per frame on the bullet's timer |
 | Item gravity | `0x42e6fc`, `0x42e7be` | `+0.2` per frame → `+0.2 × speed` |

@@ -46,8 +46,10 @@ static void subtick_direction(unsigned input, const float straight[2], const flo
    attribute to the current frame (the native tick will cover that). */
 static double subtick_slice(struct SubtickPlayer* s, double tau, int armed) {
     double dt = tau - s->moved_to;
+    if (!armed) { s->moved_to = tau; return 0.0; }
+    if (!(dt > 0.0)) return 0.0;   /* never rewind moved_to on backwards tau */
     s->moved_to = tau;
-    if (!armed || !(dt > 0.0) || dt > 2.0) return 0.0;
+    if (dt > 2.0) return 0.0;
     return dt;
 }
 /* The native clamp, which runs immediately after the native step. */

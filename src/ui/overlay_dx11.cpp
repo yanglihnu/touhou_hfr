@@ -5,6 +5,7 @@
 #include "speed_keys.h"
 static WNDPROC original_wndproc;
 static HWND window;
+static int window_unicode;
 static ID3D11Device* device;
 static struct menu_key key_state;
 static struct hfr_speed_keys speed_keys;
@@ -17,7 +18,8 @@ extern "C" void hfr_menu_key_down(int down) {
 static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     LRESULT result;
     if (hfr_menu_wndproc(hwnd,msg,wp,lp,&result)) return result;
-    return CallWindowProcA(original_wndproc,hwnd,msg,wp,lp);
+    return window_unicode ? CallWindowProcW(original_wndproc,hwnd,msg,wp,lp)
+                          : CallWindowProcA(original_wndproc,hwnd,msg,wp,lp);
 }
 /* No backbuffer/view is retained across Present: the game remains free to resize
    its swap chain. ImGui saves pipeline state; we additionally preserve all OM targets. */
@@ -28,27 +30,40 @@ extern "C" void hfr_d3d11_overlay(void* object) {
     if (FAILED(swap->GetDesc(&desc)) || FAILED(swap->GetDevice(__uuidof(ID3D11Device),reinterpret_cast<void**>(&current)))) return;
     if (current!=device || desc.OutputWindow!=window) {
         hfr_menu_shutdown();
-        if (window && original_wndproc && reinterpret_cast<WNDPROC>(GetWindowLongPtrA(window,GWLP_WNDPROC))==window_proc)
-            SetWindowLongPtrA(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original_wndproc));
+        if (window && original_wndproc) {
+            WNDPROC cur_proc=reinterpret_cast<WNDPROC>(window_unicode
+                ? GetWindowLongPtrW(window,GWLP_WNDPROC) : GetWindowLongPtrA(window,GWLP_WNDPROC));
+            if (cur_proc==window_proc) {
+                if (window_unicode) SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original_wndproc));
+                else SetWindowLongPtrA(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original_wndproc));
+            }
+        }
         if (device) device->Release();
         device=current;device->AddRef();window=desc.OutputWindow;
+        window_unicode=window ? (IsWindowUnicode(window)!=0) : 0;
         original_wndproc=nullptr;
         if (hfr_menu_init(device,window)) {
             SetLastError(0);
-            original_wndproc=reinterpret_cast<WNDPROC>(SetWindowLongPtrA(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(window_proc)));
+            original_wndproc=reinterpret_cast<WNDPROC>(window_unicode
+                ? SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(window_proc))
+                : SetWindowLongPtrA(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(window_proc)));
             if (!original_wndproc) {hfr_ui_report("D3D11 menu: window hook failed");hfr_menu_shutdown();}
             else hfr_ui_report("D3D11 menu initialized (%ux%u)",desc.BufferDesc.Width,desc.BufferDesc.Height);
         }
     }
     current->Release();
+    DWORD foreground_pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
+    int focused=(foreground_pid==GetCurrentProcessId());
+    hfr_speed_keys_poll(&speed_keys,focused);
     int key=hfr_ui_menu_key();
     if (!key || !original_wndproc) return;
-    DWORD foreground_pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
-    if (menu_key_press(&key_state,(GetAsyncKeyState(key)&0x8000)!=0,foreground_pid==GetCurrentProcessId())) toggle_requested=1;
-    hfr_speed_keys_poll(&speed_keys,foreground_pid==GetCurrentProcessId());
+    if (menu_key_press(&key_state,(GetAsyncKeyState(key)&0x8000)!=0,focused)) toggle_requested=1;
     if (toggle_requested) {
         toggle_requested=0;hfr_menu_toggle();hfr_ui_report("menu: %s",hfr_menu_visible()?"opened":"closed");
     }
+    /* Fast path: when neither the menu nor a status toast needs drawing, avoid
+       creating/destroying a backbuffer RTV and touching OM state every frame. */
+    if (!hfr_menu_wants_draw()) return;
     ID3D11Texture2D* buffer=nullptr;ID3D11RenderTargetView* target=nullptr;
     if (FAILED(swap->GetBuffer(0,__uuidof(ID3D11Texture2D),reinterpret_cast<void**>(&buffer)))) return;
     D3D11_TEXTURE2D_DESC size;buffer->GetDesc(&size);

@@ -168,8 +168,8 @@ Everything else is `MODE_FRAME`; the named ones are in `th15_classes`.
 | `0x44b88f` | 7 | `timer_rewind` rate → `&g_logical` |
 | `0x459156` | 10 | weapon timer, boundary tick only |
 
-Interpolation: `th15_enemy_sprites = {0x120c, 0x124, 0x164, 0x224, 0x4000000, 0x17b, 0x0e}`;
-options at player `+0x668`, VM position word `0x17b`.
+Interpolation uses 14 enemy VM ids at `+0x1330` and eight options at player `+0x668`.
+The draw applies displacement to each VM's native position at `+0x5ec`.
 
 ## 7. Dimming
 

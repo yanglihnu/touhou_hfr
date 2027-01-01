@@ -12,7 +12,7 @@ foreach($name in @('touhou_hfr.dll','touhou_hfr.exe','touhou_hfr.ini')) {
     if(-not (Test-Path -LiteralPath (Join-Path $sourcePath $name) -PathType Leaf)){throw "Missing build file: $name"}
 }
 $supported=@()
-foreach($name in @('th11.exe','th11e.exe','th12.exe','th12e.exe')) {
+foreach($name in @('th07.exe','th07e.exe','th08.exe','th08e.exe','th10.exe','th10e.exe','th11.exe','th11e.exe','th12.exe','th12e.exe','th13.exe','th13e.exe','th14.exe','th14e.exe','th15.exe','th15e.exe','th16.exe','th16e.exe','th18.exe','th18e.exe','th20.exe','th20e.exe')) {
     $exe=Join-Path $gamePath $name
     if(Test-Path -LiteralPath $exe) {
         $check=Start-Process -FilePath (Join-Path $sourcePath 'touhou_hfr.exe') -ArgumentList @('--check',('"'+$exe+'"')) -WindowStyle Hidden -Wait -PassThru
@@ -30,8 +30,11 @@ $copies=@{
     'touhou_hfr.dll'='touhou_hfr.dll'
     'touhou_hfr.exe'='touhou_hfr.exe'
 }
+if (Test-Path -LiteralPath (Join-Path $sourcePath 'touhou_hfr_cn.exe') -PathType Leaf) {
+    $copies['touhou_hfr_cn.exe']='touhou_hfr_cn.exe'
+}
 # Existing shortcuts/launchers must not load an old runtime beside the new proxy.
-foreach($game in @('th11','th12')) {
+foreach($game in @('th10','th11','th12')) {
     foreach($ext in @('dll','exe')) {
         $legacy="${game}_hfr.$ext"
         if(Test-Path -LiteralPath (Join-Path $gamePath $legacy)){$copies[$legacy]="touhou_hfr.$ext"}
@@ -53,7 +56,7 @@ try {
     foreach($name in $copies.Keys){Copy-Item -LiteralPath (Join-Path $sourcePath $copies[$name]) -Destination (Join-Path $gamePath $name)}
     if($newIni) {
         $configSource=Join-Path $sourcePath 'touhou_hfr.ini'
-        foreach($legacy in @('th11_hfr.ini','th12_hfr.ini')) {
+        foreach($legacy in @('th10_hfr.ini','th11_hfr.ini','th12_hfr.ini')) {
             if(Test-Path -LiteralPath (Join-Path $gamePath $legacy)){$configSource=Join-Path $gamePath $legacy;break}
         }
         Copy-Item -LiteralPath $configSource -Destination $ini

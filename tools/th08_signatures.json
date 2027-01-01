@@ -40,6 +40,22 @@
   "bytes": "55 8b ec 83 ec 6c 89 4d e8 8b 45 e8"
  },
  {
+  "address": "0x462959",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x462967",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x462975",
+  "bytes": "d9 fc"
+ },
+ {
+  "address": "0x462983",
+  "bytes": "d9 fc"
+ },
+ {
   "address": "0x44ba6a",
   "bytes": "d8 0d e0 e8 7c 01"
  },

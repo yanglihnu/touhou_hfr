@@ -13,6 +13,7 @@ struct GameSignature { uintptr_t addr; size_t size; uint8_t bytes[32]; };
    two would report a modified executable to someone whose executable is fine. */
 struct ConflictSite { uintptr_t addr; size_t size; uint8_t bytes[8]; const char* what; };
 #include "games/th10_signatures.h"
+#include "games/th07_signatures.h"
 #include "games/th08_signatures.h"
 #include "games/th11_signatures.h"
 #include "games/th12_signatures.h"
@@ -43,8 +44,9 @@ struct GameIdentity {
 /* Named slots, so a profile says which game it is rather than counting rows. Inserting a game
    at the front of the table used to silently repoint every profile after it at its neighbour's
    identity -- the same trap as a positional initialiser, and just as quiet. */
-enum { GI_TH08, GI_TH10, GI_TH11, GI_TH12, GI_TH13, GI_TH14, GI_TH15, GI_TH16, GI_TH18, GI_TH20 };
+enum { GI_TH07, GI_TH08, GI_TH10, GI_TH11, GI_TH12, GI_TH13, GI_TH14, GI_TH15, GI_TH16, GI_TH18, GI_TH20 };
 static const struct GameIdentity game_identities[] = {
+    [GI_TH07] = {7,0xf67000,"TH07 v1.00b",NULL,"T7RP",{"th07e.exe","th07.exe"},th07_signatures,sizeof th07_signatures/sizeof *th07_signatures,NULL,0},
     [GI_TH08] = {8,0x14dc000,"TH08 v1.00d",NULL,"T8RP",{"th08e.exe","th08.exe"},th08_signatures,sizeof th08_signatures/sizeof *th08_signatures,NULL,0},
     /* TH10 follows the same naming as the later games: th10.exe is the Japanese original and
        th10e.exe the English one (an earlier note here claimed a th10j.exe; that was a local

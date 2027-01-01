@@ -2,13 +2,13 @@
 /* Queue every game-code write first. Preflight and memory protection must all
    succeed before any instruction is replaced. Imports are patched separately. */
 struct CodePatch { uintptr_t addr; size_t size; uint8_t before[32], after[32]; DWORD protection; };
-static struct CodePatch g_patches[128];
+static struct CodePatch g_patches[256];
 static size_t g_patch_count;
 static int g_patch_failed;
 static const uint8_t* site_expected(uintptr_t addr, size_t n);
 static void patch_begin(void) {g_patch_count=0;g_patch_failed=0;}
 static int patch_memory(uintptr_t addr, const void* data, size_t n, const void* expect) {
-    if (n>32 || g_patch_count>=128 || (expect && memcmp((void*)addr,expect,n))) {
+    if (n>32 || g_patch_count>=sizeof g_patches/sizeof *g_patches || (expect && memcmp((void*)addr,expect,n))) {
         LOG("Patch preflight failed @%08x",(unsigned)addr);g_patch_failed=1;return 0;
     }
     for (size_t i=0;i<g_patch_count;++i) if (addr<g_patches[i].addr+g_patches[i].size && g_patches[i].addr<addr+n) {
@@ -45,9 +45,10 @@ static int patch_jmp(uintptr_t addr, void* target, const void* expect5) {
     uint8_t b[5]; b[0] = 0xE9; int32_t rel = (int32_t)((uintptr_t)target - (addr + 5)); memcpy(b + 1, &rel, 4);
     return patch_bytes(addr, b, 5, expect5);
 }
-/* replace an n-byte instruction sequence (n>=5) with call target + nops */
+/* replace an n-byte instruction sequence (5<=n<=32) with call target + nops */
 static int patch_call_n(uintptr_t addr, void* target, size_t n, const void* expect) {
-    uint8_t b[16]; memset(b, 0x90, sizeof b);
+    if (n < 5 || n > 32) { LOG("Patch call size invalid (%u) @%08x", (unsigned)n, (unsigned)addr); g_patch_failed = 1; return 0; }
+    uint8_t b[32]; memset(b, 0x90, sizeof b);
     b[0] = 0xE8; int32_t rel = (int32_t)((uintptr_t)target - (addr + 5)); memcpy(b + 1, &rel, 4);
     return patch_bytes(addr, b, n, expect);
 }

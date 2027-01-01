@@ -30,18 +30,25 @@
 /* The game's resolved import slot for dll!func, or NULL when it does not import it. */
 static void** iat_slot(const char* dll, const char* func) {
     uint8_t* base=(uint8_t*)g_image_base;
+    if (!base) return NULL;
     const IMAGE_DOS_HEADER* dos=(const void*)base;
+    if (dos->e_magic!=IMAGE_DOS_SIGNATURE || dos->e_lfanew<=0) return NULL;
     const IMAGE_NT_HEADERS32* nt=(const void*)(base+dos->e_lfanew);
+    if (nt->Signature!=IMAGE_NT_SIGNATURE) return NULL;
+    DWORD img_size=nt->OptionalHeader.SizeOfImage;
     IMAGE_DATA_DIRECTORY dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return NULL;
+    if (!dir.VirtualAddress || dir.VirtualAddress>=img_size) return NULL;
     IMAGE_IMPORT_DESCRIPTOR* imp=(void*)(base+dir.VirtualAddress);
-    for (;imp->Name;imp++) {
+    for (;(uintptr_t)(imp+1)<=(uintptr_t)(base+img_size) && imp->Name;imp++) {
+        if (imp->Name>=img_size) break;
         if (_stricmp((const char*)(base+imp->Name),dll)) continue;
-        if (!imp->OriginalFirstThunk) return NULL;
+        if (!imp->OriginalFirstThunk || !imp->FirstThunk ||
+            imp->OriginalFirstThunk>=img_size || imp->FirstThunk>=img_size) continue;
         IMAGE_THUNK_DATA* thunk=(void*)(base+imp->FirstThunk);
         IMAGE_THUNK_DATA* oth=(void*)(base+imp->OriginalFirstThunk);
-        for (;oth->u1.AddressOfData;thunk++,oth++) {
+        for (;(uintptr_t)(oth+1)<=(uintptr_t)(base+img_size) && (uintptr_t)(thunk+1)<=(uintptr_t)(base+img_size) && oth->u1.AddressOfData;thunk++,oth++) {
             if (oth->u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
+            if (oth->u1.AddressOfData+sizeof(WORD)>=img_size) continue;
             const IMAGE_IMPORT_BY_NAME* ibn=(const void*)(base+oth->u1.AddressOfData);
             if (!strcmp((const char*)ibn->Name,func)) return (void**)&thunk->u1.Function;
         }
@@ -50,7 +57,7 @@ static void** iat_slot(const char* dll, const char* func) {
 }
 static int iat_write(void** slot, void* value) {
     DWORD old;
-    if (!VirtualProtect(slot,sizeof *slot,PAGE_READWRITE,&old)) return 0;
+    if (!VirtualProtect(slot,sizeof *slot,PAGE_EXECUTE_READWRITE,&old)) return 0;
     *slot=value;
     VirtualProtect(slot,sizeof *slot,old,&old);
     return 1;
@@ -90,8 +97,10 @@ static int reassert_imports(void) {
         struct HookedImport* h=&g_hooked[i];
         void** slot=iat_slot(h->dll,h->func);
         if (!slot || *slot==h->hook || !*slot) continue;
+        void* prev=*h->orig;
         *h->orig=*slot;                            /* they are now what we call */
-        if (!iat_write(slot,h->hook)) continue;
+        MemoryBarrier();
+        if (!iat_write(slot,h->hook)) { *h->orig=prev; continue; }
         LOG("another patch had taken %s!%s; taken back, and it is now called from inside this one",
             h->dll,h->func);
         ++retaken;
@@ -107,7 +116,8 @@ static int redirect_import(struct ImportRedirect* r, const char* dll, const char
     void** slot=iat_slot(dll,func);
     if (!slot || !*slot || *slot==hook) return 0;
     r->real=*slot;
-    if (!iat_write(slot,hook)) return 0;
+    MemoryBarrier();
+    if (!iat_write(slot,hook)) { r->real=NULL; return 0; }
     r->slot=slot;
     return 1;
 }

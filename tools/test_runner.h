@@ -1,9 +1,12 @@
 static int test_frame_calls,test_sub_calls,test_result,test_edges;
+static uint32_t test_held,test_released;
 static int __thiscall fake_frame(void* arg) {++test_frame_calls;return test_result;}
 static int __thiscall fake_sub(void* arg) {
     ++test_sub_calls;
     assert(G_GAME_SPEED==g_logical*g_dt);
     test_edges=input_read(g_game->addr.game_pressed);
+    test_held=G_GAME_INPUT;
+    test_released=input_read(g_game->addr.game_released);
     return 1;
 }
 /* These tests drive the runner through the profile's own globals, which is the point: the
@@ -24,12 +27,15 @@ static void test_fill_missing(struct GameProfile* g) {
 }
 static void test_runner(void) {
     const struct GameProfile* real=g_game;
+    if (real->identity->id >= 10) assert(real->mask_minor_player_edges);
     struct GameProfile game=*real;
     struct node_class classes[]={{(uintptr_t)fake_frame,MODE_FRAME,"Frame"},{(uintptr_t)fake_sub,MODE_SUB,"Sub"}};
     game.classes=classes;game.class_count=2;game.addr.player_callback=(uintptr_t)fake_sub;
     test_fill_missing(&game);
     g_game=&game;g_sub_enabled[0]=g_sub_enabled[1]=1;
-    uint8_t runner[0x60]={0},manager[0x80]={0};
+    uint8_t runner[0x60]={0},manager[0x100]={0};
+    assert(game.layout.gm_pause_flags + 4 <= sizeof manager);
+    assert(game.layout.runner_next + 4 <= sizeof runner && game.layout.runner_ending + 4 <= sizeof runner);
     /* The game initialises its critical section at startup; the fixture is bare memory. TH11
        and TH12 only enter it when misc_flags has 0x8000 set, which this test never sets, so
        they never noticed. TH10's runner enters it unconditionally -- confirmed at the
@@ -42,12 +48,16 @@ static void test_runner(void) {
     *(struct ListNode**)(runner+0x18)=&first;G_UPDATE_RUNNER=runner;
     G_MISC_FLAGS=0;G_REPLAY_MANAGER=NULL;G_ENEMY_MANAGER=NULL;*(void**)game.addr.player=NULL;
     cfg.substep=1;cfg.subtick_input=0;g_major=1;g_skip_update=0;g_dt=0.25f;g_logical=1;
-    input_write(game.addr.game_pressed,2);input_write(game.addr.game_released,4);set_game_input(2);
+    uint32_t held=1u|IN_FOCUS|0x10u;
+    input_write(game.addr.game_pressed,2);input_write(game.addr.game_released,4);set_game_input(held|2u);
     test_result=1;test_frame_calls=test_sub_calls=0;
     assert(hfr_runner(runner)==2 && test_frame_calls==1 && test_sub_calls==1 && test_edges==2);
+    assert(test_held==(held|2u) && test_released==4);
     g_major=0;assert(hfr_runner(runner)==2 && test_frame_calls==1 && test_sub_calls==2);
     assert(test_edges==(game.mask_minor_player_edges?0:2));
-    assert(input_read(game.addr.game_pressed)==2 && input_read(game.addr.game_released)==4 && G_GAME_INPUT==2);
+    assert(test_released==(game.mask_minor_player_edges?0:4));
+    assert(test_held==(game.mask_minor_player_edges?held:(held|2u)));
+    assert(input_read(game.addr.game_pressed)==2 && input_read(game.addr.game_released)==4 && G_GAME_INPUT==(held|2u));
     assert(G_GAME_SPEED==1);
     g_skip_update=1;assert(hfr_runner(runner)==1 && test_sub_calls==2);g_skip_update=0;
     g_major=1;test_result=3;assert(hfr_runner(runner)==1 && test_sub_calls==2);
@@ -64,6 +74,208 @@ static void test_runner(void) {
     puts("PASS: shared runner boundary/minor/duplicate ticks, input edges, list stop and immediate pause");
 }
 
+/* The native VM lookup takes the id on the stack and the manager in EDX or ECX. */
+static void __attribute__((naked, used)) test_enemy_vm_lookup_edx(void) {
+    __asm__ volatile ("mov 4(%esp), %eax\n\tmov (%edx,%eax,4), %eax\n\tret $4");
+}
+static void __attribute__((naked, used)) test_enemy_vm_lookup_ecx(void) {
+    __asm__ volatile ("mov 4(%esp), %eax\n\tmov (%ecx,%eax,4), %eax\n\tret $4");
+}
+
+static void test_sprite_position(const float* position, const float native[3], const float* delta) {
+    for (int axis = 0; axis < 3; ++axis)
+        assert(position[axis] == native[axis] + (delta ? delta[axis] : 0.0f));
+}
+
+static void test_enemy_sprite_placement(void) {
+    static const struct {
+        unsigned game;
+        size_t ids, vm_position, options;
+    } layouts[] = {
+        {11, 0x111c, 0x3e8, 0},
+        {12, 0x1120, 0x430, 0},
+        {13, 0x130c, 0x574, 0},
+        {14, 0x1314, 0x59c, 0xd6ec},
+        {15, 0x1330, 0x5ec, 0x668},
+        {16, 0x1330, 0x5e0, 0x660},
+        {18, 0x1350, 0x5f0, 0x670}
+    };
+    const struct GameProfile* original = g_game;
+    size_t layout = 0;
+    while (layout < sizeof layouts / sizeof *layouts && layouts[layout].game != original->identity->id) ++layout;
+    if (layout == sizeof layouts / sizeof *layouts) return;
+
+    struct GameProfile game = *original;
+    uint32_t enemy_data[0x6380 / sizeof(uint32_t)] = {0};
+    uint32_t enemy_manager_data[0x200 / sizeof(uint32_t)] = {0};
+    uint32_t player_data[0xe000 / sizeof(uint32_t)] = {0};
+    uint8_t* enemy = (uint8_t*)enemy_data;
+    uint8_t* enemy_manager = (uint8_t*)enemy_manager_data;
+    uint8_t* player = (uint8_t*)player_data;
+    uintptr_t enemy_node[] = {(uintptr_t)enemy, 0};
+    uint32_t enemy_list = game.layout.enemy_list ? game.layout.enemy_list : 0x68;
+    *(uintptr_t*)(enemy_manager + enemy_list) = (uintptr_t)enemy_node;
+
+    float sprites[3][0x600 / sizeof(float)] = {{0}};
+    void* vm_table[] = {NULL, sprites[0], sprites[1], sprites[2]};
+    uint8_t* anm_manager = (uint8_t*)vm_table;
+    game.addr.enemy_manager = (uintptr_t)&enemy_manager;
+    game.addr.anm_manager = (uintptr_t)&anm_manager;
+    game.addr.player = (uintptr_t)&player;
+    game.addr.anm_get_vm = (uintptr_t)(game.anm_get_vm_ecx ? test_enemy_vm_lookup_ecx : test_enemy_vm_lookup_edx);
+    memset(&game.draw, 0, sizeof game.draw);
+    g_game = &game;
+
+    int* ids = (int*)(enemy + layouts[layout].ids);
+    uintptr_t child_node[] = {(uintptr_t)sprites[1], 0};
+    ids[0] = 1;
+    if (original->identity->id == 11) *(uintptr_t*)((uint8_t*)sprites[0] + 0x14) = (uintptr_t)child_node;
+    else ids[3] = 2;  /* A separate animation such as Kyouko's ring. */
+    int32_t* option_position = NULL;
+    if (layouts[layout].options) {
+        uint8_t* option = player + layouts[layout].options;
+        *(int*)option = 1;
+        *(int*)(option + 0xb0) = 3;
+        option_position = (int32_t*)(option + 0x5c);
+    }
+
+    /* Use the final anchors that native placement and animation calculated, including
+       per-sprite offsets, parent motion and screen-space translation. */
+    const float native[3][3] = {{-97, 140, 1}, {96, 162, 3}, {48, 155, 5}};
+    float* positions[3];
+    for (int i = 0; i < 3; ++i) {
+        positions[i] = (float*)((uint8_t*)sprites[i] + layouts[layout].vm_position);
+        memcpy(positions[i], native[i], sizeof native[i]);
+    }
+    cfg.substep = cfg.enemy_interp = 1;
+    g_logic_rate = 160;
+    g_major = 1;
+    g_skip_update = 0;
+    g_dt = 0.25f;
+    reset_enemy_interp();
+    enemy_interp(0);
+    assert(!g_sprite_offset_count);   /* newly seen objects */
+
+    float* enemy_position = (float*)(enemy + game.layout.enemy_position);
+    enemy_position[0] = 16;
+    enemy_position[1] = 8;
+    enemy_position[2] = 4;
+    if (option_position) { option_position[0] = 16 * 128; option_position[1] = -4 * 128; }
+    enemy_interp(0.25);
+    for (int i = 0; i < 3; ++i) test_sprite_position(positions[i], native[i], NULL);
+
+    const float delta[] = {-12, -6, -3};
+    g_draw_prio = 12;
+    g_vm = (uint8_t*)sprites[0];
+    assert(dim_vm_enter(0x1234) == 1);
+    test_sprite_position(positions[0], native[0], delta);
+    assert(dim_vm_enter(0x2345) == 1); /* re-entering the same VM applies its motion only once */
+    test_sprite_position(positions[0], native[0], delta);
+    assert(dim_vm_exit() == 0x2345);
+    test_sprite_position(positions[0], native[0], delta);
+
+    g_vm = (uint8_t*)sprites[1];
+    assert(dim_vm_enter(0x3456) == 1);
+    test_sprite_position(positions[1], native[1], delta);
+    assert(dim_vm_exit() == 0x3456);
+    test_sprite_position(positions[1], native[1], NULL);
+    test_sprite_position(positions[0], native[0], delta);
+    assert(dim_vm_exit() == 0x1234);
+    for (int i = 0; i < 3; ++i) test_sprite_position(positions[i], native[i], NULL);
+
+    const float option_delta[] = {-12, 3, 0};
+    g_vm = (uint8_t*)sprites[2];
+    assert(dim_vm_enter(0x4567) == 1);
+    test_sprite_position(positions[2], native[2], option_position ? option_delta : NULL);
+    assert(dim_vm_exit() == 0x4567);
+    test_sprite_position(positions[2], native[2], NULL);
+
+    /* Depth-32 VM stack overflow must return 0 cleanly without overwriting return addresses. */
+    g_vm = (uint8_t*)sprites[0];
+    for (int d = 0; d < 32; ++d) assert(dim_vm_enter(0x8000u + (uint32_t)d) == 1);
+    assert(dim_vm_enter(0x9999u) == 0);
+    for (int d = 31; d >= 0; --d) assert(dim_vm_exit() == 0x8000u + (uint32_t)d);
+    test_sprite_position(positions[0], native[0], NULL);
+
+    /* Dimming flush flag stays 0 when all dim sliders and debug are off, and flips on when needed. */
+    memset(cfg.dim, 0, sizeof cfg.dim);
+    cfg.debug = 0;
+    dim_update_flush_flag();
+    assert(!g_dim_flush_enabled);
+    cfg.dim[DIM_ITEMS] = 50;
+    dim_update_flush_flag();
+    assert(g_dim_flush_enabled);
+    cfg.dim[DIM_ITEMS] = 0;
+    dim_update_flush_flag();
+    assert(!g_dim_flush_enabled);
+
+    g_skip_update = 1;
+    enemy_interp(0.25);
+    g_vm = (uint8_t*)sprites[0];
+    assert(dim_vm_enter(0x5678) == 1);
+    test_sprite_position(positions[0], native[0], delta);
+    assert(dim_vm_exit() == 0x5678);
+    enemy_interp(1.0);                /* phase 1.0: the VM already has its native position */
+    assert(!g_sprite_offset_count);
+    g_skip_update = 0;
+    enemy_position[0] += 49;
+    enemy_interp(0);
+    assert(!g_sprite_offset_count);   /* teleport */
+
+    enemy_position[0] += 12;
+    reset_enemy_interp();
+    enemy_interp(0);
+    assert(!g_sprite_offset_count);   /* a stage start breaks history even with reused addresses */
+
+    enemy_position[0] += 12;
+    enemy_interp(0);
+    assert(g_sprite_offset_count);
+    /* Uniform non-60-multiple interpolation steps (144 Hz): no clamping plateaus. */
+    {
+        float prev_x = 0.0f, min_step = 1e9f, max_step = 0.0f;
+        int samples = 0;
+        set_logic_rate(144);
+        schedule_reset_here();
+        reset_enemy_interp();
+        enemy_position[0] = 0.0f;
+        enemy_position[1] = 0.0f;
+        enemy_position[2] = 0.0f;
+        g_major = 1; g_skip_update = 0;
+        enemy_interp(0.0);
+        for (int t = 0; t < 24; ++t) {
+            advance_tick();
+            if (g_major) enemy_position[0] += 10.0f;
+            enemy_interp(g_phase);
+            float shown_x = enemy_position[0];
+            if (g_sprite_offset_count) {
+                /* Offset applied to sprite 0 equals enemy motion delta. */
+                g_vm = (uint8_t*)sprites[0];
+                assert(dim_vm_enter(0x7001) == 1);
+                shown_x += positions[0][0] - native[0][0];
+                assert(dim_vm_exit() == 0x7001);
+            }
+            if (t > 2) {
+                float step = shown_x - prev_x;
+                if (step < min_step) min_step = step;
+                if (step > max_step) max_step = step;
+                ++samples;
+            }
+            prev_x = shown_x;
+        }
+        assert(samples >= 15 && min_step > 0.0f && max_step / min_step < 1.15f);
+    }
+    g_logic_rate = 60;
+    enemy_interp(0);
+    assert(!g_sprite_offset_count);   /* the stock replay path never shifts sprites */
+
+    reset_enemy_interp();
+    g_vm = NULL;
+    g_draw_prio = -1;
+    g_dt = 1.0f;
+    g_game = original;
+    puts("PASS: native sprite anchors survive update, nested drawing, duplicate frames and scene resets");
+}
+
 /* A profile that describes the scheduler and nothing else. Every optional address is zero and
    the ini has both sub-step switches on, which is exactly the state TH14 shipped in: the pass
    must run, take its minor ticks, and touch none of them. The crash this exists for was
@@ -74,7 +286,7 @@ static int __thiscall fake_bare(void* arg) { ++test_bare_calls; return 1; }
 static void test_runner_undescribed(void) {
     const struct GameProfile* real=g_game;
     struct GameProfile game=*real;
-    game.classes=NULL;game.class_count=0;game.place_enemy=NULL;game.place_options=NULL;game.update_only=NULL;
+    game.classes=NULL;game.class_count=0;game.queue_enemy_sprites=NULL;game.queue_option_sprites=NULL;game.update_only=NULL;
     game.addr.speed=0;game.addr.player=0;game.addr.player_callback=0;
     game.addr.enemy_manager=0;game.addr.anm_manager=0;
     game.addr.game_manager=0;game.addr.gm_callback=0;
@@ -110,7 +322,11 @@ static void test_runner_undescribed(void) {
     /* The line is only printed when the game has a replay manager, so the fixture needs one --
        without it the crash this covers is simply not reached, which is how a first attempt at
        this test passed with the guard removed. */
-    uint8_t fake_rm[0x40]={0};G_REPLAY_MANAGER=fake_rm;
+    uint8_t fake_rm[0x300]={0};
+    assert(game.layout.replay_mode + 4 <= sizeof fake_rm &&
+           game.layout.replay_stage + 4 <= sizeof fake_rm &&
+           game.layout.replay_frame + 4 <= sizeof fake_rm);
+    G_REPLAY_MANAGER=fake_rm;
     g_stat_last=0;g_rate_win_start=0;limiter_stats(6.0);   /* the block runs every five seconds */
     limiter_stats(12.0);                                    /* ... and this one prints the stats line too */
     cfg.debug=0;G_REPLAY_MANAGER=NULL;
@@ -145,7 +361,7 @@ static void test_runner_wrapped(void) {
     struct GameProfile game=*real;
     struct node_class classes[]={{(uintptr_t)fake_frame_cdecl,MODE_FRAME,"Frame"},{(uintptr_t)fake_sub_cdecl,MODE_SUB,"Sub"}};
     game.classes=classes;game.class_count=2;game.addr.player_callback=(uintptr_t)fake_sub_cdecl;
-    game.addr.record_callback=game.addr.playback_callback=0;game.place_enemy=NULL;
+    game.addr.record_callback=game.addr.playback_callback=0;game.queue_enemy_sprites=NULL;
     test_fill_missing(&game);
     g_game=&game;g_sub_enabled[0]=g_sub_enabled[1]=1;
     if (game.addr.replay_manager) G_REPLAY_MANAGER=NULL;
