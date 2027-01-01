@@ -66,22 +66,31 @@ Touhou HFR 不会修改任何游戏本体文件，所有补帧补丁都在游戏
 
 ### 2. 必备文件与代理 DLL 加载原理
 
-- **32 位正作（TH07 / TH08 / TH10–TH16 / TH18 / TH20）**：关闭游戏后，将以下文件复制到原版 EXE 同级目录：
+二进制发布压缩包**仅包含需要直接部署到游戏目录的文件**（无外层套娃目录、无源码/文档/安装脚本，下载后直接解压至游戏目录即可）：
+
+- **32 位正作（TH07 / TH08 / TH10–TH16 / TH18 / TH20）**：关闭游戏后，下载 **`touhou_hfr_v*.zip`** 并直接解压到原版 `thXX.exe` 同级目录，包含：
   ```text
   dinput8.dll
   touhou_hfr.dll
   touhou_hfr.exe
   touhou_hfr_cn.exe
   touhou_hfr.ini
+  touhou_hfr_cn.ini
+  D3D8TO9_LICENSE.md
+  shaders/
   ```
   - `touhou_hfr_cn.exe`（简体中文启动器）会自动设置环境变量 `TOUHOU_HFR_LANG=zh-CN`，拉起对应的中文启动链路；当游戏进程启动时，同目录的 **`dinput8.dll` 代理**会自动加载 `touhou_hfr.dll` 并默认以简体中文显示 F11 菜单。
   - `touhou_hfr.exe`（原版启动器）会设置 `TOUHOU_HFR_LANG=en`，用于启动原版日/英主程序。
+  - `touhou_hfr_cn.ini` 为中文注释版配置模板（如需替换默认配置，可覆盖或重命名为 `touhou_hfr.ini`）。
   - `shaders/` 文件夹为可选项：所有内置滤镜均已编译进 DLL，仅在你想额外添加自定义 `.hlsl` 着色器时才需要该文件夹。
-- **64 位作品（TH06 New Classic）**：在 `th06nc.exe` 所在目录仅放入以下文件，然后从 Steam 启动（如需使用启动器，可一并放入 `touhou_hfr_cn.exe` 与 `touhou_hfr64.exe`）：
+- **64 位作品（TH06 New Classic）**：下载专用 64 位压缩包 **`touhou_hfr64_th06nc_v*.zip`** 并直接解压到 `th06nc.exe` 所在目录，然后从 Steam（或 `touhou_hfr_cn.exe` / `touhou_hfr64.exe`）启动，仅包含：
   ```text
   dxgi.dll
   touhou_hfr64.dll
+  touhou_hfr64.exe
+  touhou_hfr_cn.exe
   touhou_hfr.ini
+  touhou_hfr_cn.ini
   ```
   - **切勿**在 TH06 New Classic 目录中放入 32 位的 `dinput8.dll` 或 `touhou_hfr.dll`。
   - 注意：ReShade 同样使用 `dxgi.dll`，二者不能同时存在。
@@ -91,7 +100,7 @@ Touhou HFR 不会修改任何游戏本体文件，所有补帧补丁都在游戏
 
 ## 三、快速配置（推荐：使用汉化配置脚本）
 
-发布包与代码仓库根目录均附带面向中文玩家的自动配置工具：`setup_cn.bat`、`install_cn.ps1` 与完整中文注释配置模板 `touhou_hfr_cn.ini`。脚本不依赖任何固定盘符或个人路径，会自动识别当前目录结构、同盘自动写入**相对路径**、自动解析 `.lnk` 快捷方式和任意中文 `thcrap` 配置，并在完成后运行 `touhou_hfr_cn.exe --resolve` 校验最终启动链路。
+二进制发布压缩包仅含需直接解压到游戏目录的运行时与 `touhou_hfr_cn.ini`；如需**批量扫描或引导式自动配置**，可从代码仓库或 GitHub Release 页面附带的 `Source code (zip)` 获取根目录的 `setup_cn.bat`、`install_cn.ps1`、`install.ps1` 及 `tools/prepare_th20_zh_hans.py`。脚本不依赖任何固定盘符或个人路径，会自动识别当前目录结构、同盘自动写入**相对路径**、自动解析 `.lnk` 快捷方式和任意中文 `thcrap` 配置，并在完成后运行 `touhou_hfr_cn.exe --resolve` 校验最终启动链路。
 
 ### 方式 1：双击或拖拽 `setup_cn.bat`（无需记命令）
 
@@ -105,7 +114,7 @@ Touhou HFR 不会修改任何游戏本体文件，所有补帧补丁都在游戏
 
 ### 方式 2：PowerShell 命令行使用 `install_cn.ps1`
 
-在解压目录或仓库根目录打开 PowerShell，将示例路径替换为你自己的游戏目录：
+在代码仓库或 `Source code (zip)` 解压根目录打开 PowerShell，将示例路径替换为你自己的游戏目录：
 
 ```powershell
 # 1. 先仅检测预览整个合集目录（不写入任何文件，查看每作匹配到的汉化模式）
@@ -239,7 +248,7 @@ Touhou HFR 不会修改任何游戏本体文件，所有补帧补丁都在游戏
   .\install.ps1 -GameDirectory "<Steam库目录>\steamapps\common\th20"
   python .\tools\prepare_th20_zh_hans.py "<汉化包路径>\th20_zh-hans_2025-09-06.zip" "<Steam库目录>\steamapps\common\th20"
   ```
-  （发布压缩包中脚本位于 `source\tools\prepare_th20_zh_hans.py`。）
+  （`install.ps1`、`install_cn.ps1`、`setup_cn.bat` 与 `tools\prepare_th20_zh_hans.py` 位于代码仓库 / GitHub Release 页面附带的 `Source code (zip)` 中；二进制发布压缩包仅包含直接解压进游戏目录的文件。）
 - 确认生成了 `th20_hfr_zh-hans\config\zh-hans.js` 与 `th20_hfr_zh-hans\bin\thcrap.dll`，运行 `.\touhou_hfr_cn.exe --resolve` 应输出 `steam-zh-hans`，双击 `touhou_hfr_cn.exe` 即可通过 Steam 携带 `--hfr-zh-hans` 启动简体中文高刷版（直接从 Steam 点“开始”则以原版语言启动 HFR）。
 
 ---

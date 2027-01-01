@@ -45,7 +45,11 @@ Install the patch by copying the files below into the game's folder. Remove thos
 
 ## Install
 
-Close the game, extract the release, and copy these next to the game's executable:
+The binary release archives contain **only** the files to extract straight into your game
+directory (no wrapper folder, source tree, docs, or installer scripts):
+
+- **32-bit games (TH07, TH08, TH10–TH16, TH18, TH20):** close the game and extract
+  `touhou_hfr_v*.zip` directly into the folder next to `thXX.exe`:
 
 ```
 dinput8.dll
@@ -53,16 +57,20 @@ touhou_hfr.dll
 touhou_hfr.exe
 touhou_hfr_cn.exe
 touhou_hfr.ini
+touhou_hfr_cn.ini
+D3D8TO9_LICENSE.md
+shaders/
 ```
 
 `dinput8.dll` loads the patch when you start the game normally. Use `touhou_hfr.exe` for the
 original Japanese release or `touhou_hfr_cn.exe` for Simplified Chinese setups — covering
 **thcrap** (any layout/profile), **standalone Chinese** (`thXXc.exe`, custom loaders, `.dat`
 translations, Steam TH20), and **official Chinese** (TH06 New Classic x64, Steam/direct), while
-automatically switching the in-game **F11** menu to Simplified Chinese. For portable guided setup
-(`setup_cn.bat` / `install_cn.ps1` with relative paths and `-LaunchMode auto|thcrap|standalone|official`),
-the Chinese-commented INI template (`touhou_hfr_cn.ini`), and per-scenario instructions, see
-**[README_ZH.md](README_ZH.md)**.
+automatically switching the in-game **F11** menu to Simplified Chinese. `touhou_hfr_cn.ini` is an
+optional Chinese-commented configuration template (rename to `touhou_hfr.ini` if preferred).
+For portable guided setup (`setup_cn.bat` / `install_cn.ps1` with relative paths and
+`-LaunchMode auto|thcrap|standalone|official`, available in the repository / GitHub
+`Source code (zip)`) and per-scenario instructions, see **[README_ZH.md](README_ZH.md)**.
 With several games in one folder, set the executable for the desired launcher under `[launcher]`
 or pass its name as an argument.
 
@@ -71,27 +79,32 @@ only for adding your own `.hlsl` filters.
 
 **Uninstall:** delete the files listed above.
 
-**New Classic** is 64-bit and uses different files. Put these in the folder containing
-`th06nc.exe` and start the game from Steam:
+- **New Classic (64-bit, TH06 New Classic):** download the separate 64-bit archive
+  `touhou_hfr64_th06nc_v*.zip` and extract it directly into the folder containing `th06nc.exe`,
+  then start the game from Steam (or via `touhou_hfr_cn.exe` / `touhou_hfr64.exe`):
 
 ```
 dxgi.dll
 touhou_hfr64.dll
+touhou_hfr64.exe
+touhou_hfr_cn.exe
 touhou_hfr.ini
+touhou_hfr_cn.ini
 ```
 
-Do not add the 32-bit `dinput8.dll` there. ReShade also installs as `dxgi.dll`; only one of the
-two can be present.
+Do not add the 32-bit `dinput8.dll` or `touhou_hfr.dll` there. ReShade also installs as
+`dxgi.dll`; only one of the two can be present.
 
 Upgrading from the old `th11_hfr` / `th12_hfr` patches: see [docs/UPGRADING.md](docs/UPGRADING.md).
 
 ### Simplified Chinese & portable setup
 
-For Simplified Chinese installations on any machine or directory layout, use the bundled portable
-helpers — `setup_cn.bat` (interactive menu or drag-and-drop a game/collection folder) or
-`install_cn.ps1` (`-LaunchMode auto|thcrap|standalone|official`, `-ChineseExe`,
-`-ThcrapDirectory`, `-ThcrapProfile`, `-Th20Archive`, `-DryRun`), together with the
-Chinese-commented template `touhou_hfr_cn.ini`:
+The deployment ZIPs include `touhou_hfr_cn.exe` and `touhou_hfr_cn.ini` ready to drop straight
+into any game folder. For guided or batch setup across a whole Touhou collection on any machine
+or directory layout, grab the portable scripts from the repository / GitHub `Source code (zip)` —
+`setup_cn.bat` (interactive menu or drag-and-drop a game/collection folder), `install_cn.ps1`
+(`-LaunchMode auto|thcrap|standalone|official`, `-ChineseExe`, `-ThcrapDirectory`,
+`-ThcrapProfile`, `-Th20Archive`, `-DryRun`), and `install.ps1`:
 
 - **Portable relative paths**: `install_cn.ps1` writes same-drive relative `thcrap_dir` paths and
   auto-extracts `.lnk` shortcuts; `touhou_hfr_cn.exe` probes `.\thcrap`, `..\thcrap`, and
@@ -334,7 +347,9 @@ On Steam build `19424574`, install HFR and prepare the localized files from the
 python .\tools\prepare_th20_zh_hans.py "path\to\the localization.zip" "<SteamLibrary>\steamapps\common\th20"
 ```
 
-In the release archive the preparation script is under `source\tools`. Open
+The install scripts (`install.ps1`, `install_cn.ps1`, `setup_cn.bat`) and
+`tools\prepare_th20_zh_hans.py` live in the repository / GitHub `Source code (zip)` (the binary
+release ZIPs contain only the files extracted directly into the game directory). Open
 `touhou_hfr_cn.exe` in the game directory for Simplified Chinese with HFR, or use Steam's
 Play button for the stock language with HFR. The Chinese launcher starts TH20 through Steam
 and loads the prepared translation after the game has started. F11 opens the HFR settings.

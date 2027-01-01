@@ -4,70 +4,54 @@ $ErrorActionPreference='Stop'
 if($Version -notmatch '^[A-Za-z0-9.-]+$'){throw 'Invalid version'}
 & (Join-Path $PSScriptRoot 'build.ps1') -Compiler $Compiler
 if($IncludeExperimental64){& (Join-Path $PSScriptRoot 'build64.ps1') -Compiler $Compiler64}
-$name="touhou_hfr_v$Version"
+
 $stage=Join-Path $PSScriptRoot ("build/package-"+[guid]::NewGuid().ToString('N'))
-$package=Join-Path $stage $name
-$source=Join-Path $package 'source'
+$pkg32=Join-Path $stage 'x86'
+$pkg64=Join-Path $stage 'x64'
 try {
-New-Item -ItemType Directory -Path $source -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $pkg32 'shaders') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot 'releases') -Force | Out-Null
 
-# What a player unzips: the runtime, its configuration template, the installer and the docs.
-foreach($file in @('dinput8.dll','touhou_hfr.dll','touhou_hfr.exe','touhou_hfr_cn.exe','touhou_hfr.ini')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build/$file") -Destination $package
-}
-if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build/touhou_hfr_cn.ini') -PathType Leaf) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build/touhou_hfr_cn.ini') -Destination $package
-} elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'touhou_hfr_cn.ini') -PathType Leaf) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'touhou_hfr_cn.ini') -Destination $package
-}
-if($IncludeExperimental64) {
-    foreach($file in @('touhou_hfr64.exe','touhou_hfr64.dll','dxgi.dll')) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build/$file") -Destination $package
+    $cnIniSrc = Join-Path $PSScriptRoot 'build/touhou_hfr_cn.ini'
+    if (-not (Test-Path -LiteralPath $cnIniSrc -PathType Leaf)) {
+        $cnIniSrc = Join-Path $PSScriptRoot 'touhou_hfr_cn.ini'
     }
-}
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'shaders') -Destination $package -Recurse
-# Docs are copied wholesale rather than enumerated: a new document ships without
-# anyone remembering to add it here, and to package.sh, and to both source lists.
-# One name per Join-Path: Windows PowerShell 5.1 will not take an array as -ChildPath.
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $package -Recurse
-foreach($file in @('README.md','CHANGELOG.md','ARCHITECTURE.md','ADDING_A_GAME.md','install.ps1')){
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $package
-}
-foreach($file in @('README_ZH.md','install_cn.ps1','setup_cn.bat')) {
-    $srcPath = Join-Path $PSScriptRoot $file
-    if (Test-Path -LiteralPath $srcPath -PathType Leaf) {
-        Copy-Item -LiteralPath $srcPath -Destination $package
-    }
-}
-# d3d8to9 is linked into the runtime; BSD-2-Clause wants its licence with the binary.
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third_party/d3d8to9/LICENSE.md') -Destination (Join-Path $package 'D3D8TO9_LICENSE.md')
 
-# ... and the complete source beside it, so a release can be rebuilt from itself.
-foreach($dir in @('src','tools','third_party','shaders')) {
-    $base=Join-Path $PSScriptRoot $dir
-    foreach($file in Get-ChildItem -LiteralPath $base -Recurse -File) {
-        if($file.FullName -match '[\\/]__pycache__[\\/]' -or $file.Extension -eq '.pyc'){continue}
-        $relative=$file.FullName.Substring($PSScriptRoot.Length+1)
-        $dest=Join-Path $source $relative
-        New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
-        Copy-Item -LiteralPath $file.FullName -Destination $dest
+    # 32-bit game-directory deployment archive (TH07, TH08, TH10-TH16, TH18, TH20):
+    # extract directly into the game directory beside thXX.exe.
+    foreach($file in @('dinput8.dll','touhou_hfr.dll','touhou_hfr.exe','touhou_hfr_cn.exe','touhou_hfr.ini')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build/$file") -Destination $pkg32
     }
-}
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $source -Recurse
-foreach($file in @('build.ps1','build.sh','build64.ps1','build64.sh','test.ps1','test.sh',
-                   'test64.ps1','test64.sh','test-games.ps1','package.ps1','package.sh','install.ps1',
-                   'touhou_hfr.ini','README.md','CHANGELOG.md','ARCHITECTURE.md','ADDING_A_GAME.md')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $source
-}
-foreach($file in @('install_cn.ps1','setup_cn.bat','touhou_hfr_cn.ini','README_ZH.md')) {
-    $srcPath = Join-Path $PSScriptRoot $file
-    if (Test-Path -LiteralPath $srcPath -PathType Leaf) {
-        Copy-Item -LiteralPath $srcPath -Destination $source
+    Copy-Item -LiteralPath $cnIniSrc -Destination $pkg32
+    foreach($shader in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'shaders') -File) {
+        if ($shader.Extension -eq '.hlsl' -or $shader.Name -eq 'README.md') {
+            Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $pkg32 'shaders')
+        }
     }
-}
+    # d3d8to9 is linked into the 32-bit runtime; BSD-2-Clause wants its licence with the binary.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third_party/d3d8to9/LICENSE.md') -Destination (Join-Path $pkg32 'D3D8TO9_LICENSE.md')
 
-New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'releases') | Out-Null
-$archive=Join-Path $PSScriptRoot "releases/$name.zip"
-Compress-Archive -LiteralPath $package -DestinationPath $archive -Force
-Write-Output "Release: $archive"
-} finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    $archive32=Join-Path $PSScriptRoot "releases/touhou_hfr_v$Version.zip"
+    if (Test-Path -LiteralPath $archive32) { Remove-Item -LiteralPath $archive32 -Force }
+    $items32 = @(Get-ChildItem -LiteralPath $pkg32 | ForEach-Object { $_.FullName })
+    Compress-Archive -LiteralPath $items32 -DestinationPath $archive32 -Force
+    Write-Output "Release: $archive32"
+
+    if($IncludeExperimental64) {
+        # 64-bit game-directory deployment archive (TH06 New Classic only):
+        # extract directly into the game directory beside th06nc.exe (no 32-bit DLLs).
+        New-Item -ItemType Directory -Path $pkg64 -Force | Out-Null
+        foreach($file in @('dxgi.dll','touhou_hfr64.dll','touhou_hfr64.exe','touhou_hfr_cn.exe','touhou_hfr.ini')) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "build/$file") -Destination $pkg64
+        }
+        Copy-Item -LiteralPath $cnIniSrc -Destination $pkg64
+
+        $archive64=Join-Path $PSScriptRoot "releases/touhou_hfr64_th06nc_v$Version.zip"
+        if (Test-Path -LiteralPath $archive64) { Remove-Item -LiteralPath $archive64 -Force }
+        $items64 = @(Get-ChildItem -LiteralPath $pkg64 | ForEach-Object { $_.FullName })
+        Compress-Archive -LiteralPath $items64 -DestinationPath $archive64 -Force
+        Write-Output "Release64: $archive64"
+    }
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+}

@@ -1,41 +1,48 @@
 #!/bin/sh
-# Builds a release archive in releases/. HFR64=1 also builds and ships the
-# experimental x64 New Classic runtime.
+# Builds slim, game-directory-only release archives in releases/.
+# Pass --with-64 (or HFR64=1) to also build releases/touhou_hfr64_th06nc_v<Version>.zip
+# for the experimental x64 New Classic runtime.
 set -eu
-V=${1:-0.14-test}
-case "$V" in *[!A-Za-z0-9.-]*|'') echo 'Invalid version'; exit 1;; esac
+V='0.14-test'
+WITH64="${HFR64:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --with-64) WITH64=1 ;;
+        -*) echo "Unknown option: $arg" >&2; exit 1 ;;
+        *) V="$arg" ;;
+    esac
+done
+case "$V" in *[!A-Za-z0-9.-]*|'') echo 'Invalid version' >&2; exit 1;; esac
 cd "$(dirname "$0")"
+ROOT=$(pwd)
 ./build.sh
-if [ "${HFR64:-0}" = 1 ]; then ./build64.sh; fi
+if [ "$WITH64" = 1 ]; then ./build64.sh; fi
 P=$(mktemp -d build/package.XXXXXX)
 trap 'rm -rf "$P"' EXIT INT TERM
-R="$P/touhou_hfr_v$V"
-mkdir -p "$R/source" "$R/shaders" releases
+R32="$P/x86"
+mkdir -p "$R32/shaders" releases
 
-# What a player unzips: the runtime, its configuration template, the installer and the docs.
-cp build/dinput8.dll build/touhou_hfr.dll build/touhou_hfr.exe build/touhou_hfr_cn.exe touhou_hfr.ini install.ps1 "$R/"
-for f in touhou_hfr_cn.ini README_ZH.md install_cn.ps1 setup_cn.bat; do
-    if [ -f "$f" ]; then cp "$f" "$R/"; fi
-done
-if [ "${HFR64:-0}" = 1 ]; then cp build/touhou_hfr64.exe build/touhou_hfr64.dll build/dxgi.dll "$R/"; fi
-cp shaders/*.hlsl shaders/README.md "$R/shaders/"
-# Docs are copied wholesale rather than enumerated: a new document ships without
-# anyone remembering to add it here, and to package.ps1, and to both source lists.
-cp README.md CHANGELOG.md ARCHITECTURE.md ADDING_A_GAME.md "$R/"
-# d3d8to9 is linked into the runtime; BSD-2-Clause wants its licence with the binary.
-cp third_party/d3d8to9/LICENSE.md "$R/D3D8TO9_LICENSE.md"
-cp -R docs "$R/"
+CN_INI="touhou_hfr_cn.ini"
+if [ -f "build/touhou_hfr_cn.ini" ]; then CN_INI="build/touhou_hfr_cn.ini"; fi
 
-# ... and the complete source beside it, so a release can be rebuilt from itself.
-cp -R src tools shaders third_party docs "$R/source/"
-cp build.sh build.ps1 build64.sh build64.ps1 test.sh test.ps1 test64.sh test64.ps1 \
-   test-games.ps1 \
-   package.sh package.ps1 install.ps1 touhou_hfr.ini \
-   README.md CHANGELOG.md ARCHITECTURE.md ADDING_A_GAME.md "$R/source/"
-for f in install_cn.ps1 setup_cn.bat touhou_hfr_cn.ini README_ZH.md; do
-    if [ -f "$f" ]; then cp "$f" "$R/source/"; fi
-done
+# 32-bit game-directory deployment archive (TH07, TH08, TH10-TH16, TH18, TH20):
+# extract directly into the game directory beside thXX.exe.
+cp build/dinput8.dll build/touhou_hfr.dll build/touhou_hfr.exe build/touhou_hfr_cn.exe build/touhou_hfr.ini "$CN_INI" "$R32/"
+cp shaders/*.hlsl shaders/README.md "$R32/shaders/"
+# d3d8to9 is linked into the 32-bit runtime; BSD-2-Clause wants its licence with the binary.
+cp third_party/d3d8to9/LICENSE.md "$R32/D3D8TO9_LICENSE.md"
 
-# Exclude local Python caches; never include build/test images or game files.
-(cd "$P" && zip -qr "../../releases/touhou_hfr_v$V.zip" "touhou_hfr_v$V" -x '*/__pycache__/*' '*.pyc')
+rm -f "releases/touhou_hfr_v$V.zip"
+(cd "$R32" && zip -qr "$ROOT/releases/touhou_hfr_v$V.zip" .)
 echo "releases/touhou_hfr_v$V.zip"
+
+if [ "$WITH64" = 1 ]; then
+    # 64-bit game-directory deployment archive (TH06 New Classic only):
+    # extract directly into the game directory beside th06nc.exe (no 32-bit DLLs).
+    R64="$P/x64"
+    mkdir -p "$R64"
+    cp build/dxgi.dll build/touhou_hfr64.dll build/touhou_hfr64.exe build/touhou_hfr_cn.exe build/touhou_hfr.ini "$CN_INI" "$R64/"
+    rm -f "releases/touhou_hfr64_th06nc_v$V.zip"
+    (cd "$R64" && zip -qr "$ROOT/releases/touhou_hfr64_th06nc_v$V.zip" .)
+    echo "releases/touhou_hfr64_th06nc_v$V.zip"
+fi
