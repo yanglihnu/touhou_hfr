@@ -2,7 +2,28 @@
 
 Newest first. Versions are the release archive names; `-test` means what it says.
 Full release notes for each version are on the
-[releases page](https://github.com/vittorioromeo/th12_hfr/releases).
+[releases page](https://github.com/yanglihnu/touhou_hfr/releases)
+(and [upstream releases](https://github.com/vittorioromeo/th12_hfr/releases) for v0.13-test and earlier).
+
+## v0.14-test
+
+New game support, cross-game simulation and rendering fixes, Simplified Chinese localization, and portable setup.
+
+- **New game support:**
+  - **Touhou 07 — Perfect Cherry Blossom (v1.00b)**: full high-frame-rate runtime profile, sub-stepped bullets/lasers/items, sub-tick player movement, replay support, sprite rounding, and D3D8->D3D9 `CopyRects` internal-resolution scaling.
+  - **Touhou 16 — Hidden Star in Four Seasons (v1.00a)**: full runtime profile with sub-stepping, sub-tick input, replays, internal-resolution sprite snapping, and Windows 144 Hz live verification.
+  - **Touhou 06 New Classic (Steam build `27438036`)**: added dedicated x64 profile alongside the earlier Steam builds, with sub-stepped laser graze gating and dying movement gating.
+- **Player, shot, laser, and slow-motion simulation fixes:**
+  - Fixed player shot DPS / firing-cycle scaling, TH15 live weapon loop cadence, TH10–TH13 laser and damage-volume timers, TH13 Youmu charge-slash timing, and ECL slow-motion timing across sub-stepped ticks.
+  - Fixed danmaku `ex_wrap` / `ex_moveto` behavior, `Interp3` / `Interp1` interpolation scaling, countdown ceiling rounding, TH18 homing bullets and `LaserInfinite` stepping, and pause-speed edge cases.
+  - Fixed collision, graze, and deathbomb sub-step accuracy across profiles: TH15–TH18 `state_timer` Game Over skip, TH18 ability cards and Yukari Gap interaction, and TH06 New Classic laser graze and dying movement gating.
+- **Rendering and windowing fixes:**
+  - Fixed child-VM sprite interpolation (`R1`), expanded internal-resolution sprite snapping (`sprite_round_sites`, `R2`) across TH07, TH08, and TH10–TH18, fixed `OriginalSize` shader uniform handling (`R3`), fixed TH07/TH08 `CopyRects` scaling at `internal_scale > 1` (`R4`), and eliminated `internal_scale > 1` 512px/1024px tile-seam artifacts (`R17`) including pre-transformed RHW draws.
+  - Resolved the TH11/TH12/TH13 native F10 hotkey conflict (`W1`) so F10 toggles HFR cleanly without fighting the game's built-in handler, hardened borderless `WS_POPUP` re-assertion, and fixed `ticks/s 0.00` stats reporting across timer resets.
+- **Simplified Chinese UI, portable launcher, and bilingual docs:**
+  - Full Simplified Chinese F11 in-game menu (`language=auto|en|zh-cn`) with automatic Windows CJK font loading (`4177` glyphs) and live English / Simplified Chinese switching.
+  - Portable Chinese launcher (`touhou_hfr_cn.exe`, `TOUHOU_HFR_LANG`, relative paths) supporting all three Chinese localization ecosystems: `thcrap` (automatic layout & profile discovery), standalone Chinese EXEs (`thXXc.exe`), and official Chinese releases.
+  - Turnkey setup tools (`setup_cn.bat`, `install_cn.ps1`, `touhou_hfr_cn.ini`) with `-LaunchMode auto|thcrap|standalone|official`, `-ChineseExe`, and Steam DRM wrapper detection, plus symmetric bilingual [`README.md`](README.md) and [`README_ZH.md`](README_ZH.md).
 
 ## v0.13-test
 

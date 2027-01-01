@@ -2,7 +2,7 @@
 # Builds a release archive in releases/. HFR64=1 also builds and ships the
 # experimental x64 New Classic runtime.
 set -eu
-V=${1:-0.13-test}
+V=${1:-0.14-test}
 case "$V" in *[!A-Za-z0-9.-]*|'') echo 'Invalid version'; exit 1;; esac
 cd "$(dirname "$0")"
 ./build.sh
@@ -14,6 +14,9 @@ mkdir -p "$R/source" "$R/shaders" releases
 
 # What a player unzips: the runtime, its configuration template, the installer and the docs.
 cp build/dinput8.dll build/touhou_hfr.dll build/touhou_hfr.exe build/touhou_hfr_cn.exe touhou_hfr.ini install.ps1 "$R/"
+for f in touhou_hfr_cn.ini README_ZH.md install_cn.ps1 setup_cn.bat; do
+    if [ -f "$f" ]; then cp "$f" "$R/"; fi
+done
 if [ "${HFR64:-0}" = 1 ]; then cp build/touhou_hfr64.exe build/touhou_hfr64.dll build/dxgi.dll "$R/"; fi
 cp shaders/*.hlsl shaders/README.md "$R/shaders/"
 # Docs are copied wholesale rather than enumerated: a new document ships without
@@ -29,6 +32,9 @@ cp build.sh build.ps1 build64.sh build64.ps1 test.sh test.ps1 test64.sh test64.p
    test-games.ps1 \
    package.sh package.ps1 install.ps1 touhou_hfr.ini \
    README.md CHANGELOG.md ARCHITECTURE.md ADDING_A_GAME.md "$R/source/"
+for f in install_cn.ps1 setup_cn.bat touhou_hfr_cn.ini README_ZH.md; do
+    if [ -f "$f" ]; then cp "$f" "$R/source/"; fi
+done
 
 # Exclude local Python caches; never include build/test images or game files.
 (cd "$P" && zip -qr "../../releases/touhou_hfr_v$V.zip" "touhou_hfr_v$V" -x '*/__pycache__/*' '*.pyc')
